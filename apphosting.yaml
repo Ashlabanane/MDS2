@@ -1,0 +1,8 @@
+
+build:
+  run:
+    - npm install
+    - npm run build
+run:
+  command: npm run start
+  
