@@ -25,6 +25,16 @@ const LoadingComponent = () => (
     </div>
 );
 
+const LOW_STOCK_THRESHOLD = 5;
+
+const createRestockAlertData = (product: Product, creator: UserRole | null | undefined) => ({
+    name: `Retour en stock: ${product.name}`,
+    date: new Date().toISOString(),
+    creator: creator || 'Patron',
+    status: 'Ouvert' as const,
+    items: [{ productId: product.id, productName: product.name }],
+});
+
 const ProductList = dynamic(() => import('@/components/products/ProductList'), { loading: () => <LoadingComponent /> });
 const OrderList = dynamic(() => import('@/components/orders/OrderList'), { loading: () => <LoadingComponent /> });
 const ManagementTabs = dynamic(() => import('@/components/management/ManagementTabs'), { loading: () => <LoadingComponent /> });
@@ -159,6 +169,7 @@ function DashboardComponent({ clientsFromLogin }: { clientsFromLogin: Client[] }
     const handleUpdateProduct = useCallback(async (updatedProduct: Product, newImage?: string) => {
         try {
             const productRef = doc(db, "products", updatedProduct.id);
+            const existingProduct = products.find(product => product.id === updatedProduct.id);
             const { id, ...productData } = updatedProduct;
             
             const margin = calculateMargin(productData.sellingPrice, productData.purchasePrice, productData.tva);
@@ -176,12 +187,15 @@ function DashboardComponent({ clientsFromLogin }: { clientsFromLogin: Client[] }
             });
 
             await updateDoc(productRef, cleanedProductData);
+            if (existingProduct && existingProduct.stock < LOW_STOCK_THRESHOLD && updatedProduct.stock > existingProduct.stock) {
+                await addDoc(collection(db, 'stockAlerts'), createRestockAlertData(updatedProduct, userRole));
+            }
             // No need for local state update, onSnapshot will handle it.
         } catch (error)
         {
             console.error("Error updating product: ", error);
         }
-    }, []);
+    }, [products, userRole]);
 
     const handleDeleteProduct = useCallback(async (productId: string) => {
         try {
@@ -494,6 +508,9 @@ function DashboardComponent({ clientsFromLogin }: { clientsFromLogin: Client[] }
                  await logHistory(userRole, 'stock_update', productId, `Stock de "${product.name.toUpperCase()}" mis à jour de ${product.stock} à ${newStock}.`);
              }
             await updateDoc(productRef, dataToUpdate);
+            if (product.stock < LOW_STOCK_THRESHOLD && newStock > product.stock) {
+                await addDoc(collection(db, 'stockAlerts'), createRestockAlertData(product, userRole));
+            }
             // No need for local state update, onSnapshot will handle it.
         } catch (error) {
             console.error("Error updating stock: ", error);
@@ -847,6 +864,9 @@ function DashboardComponent({ clientsFromLogin }: { clientsFromLogin: Client[] }
                     if (item.height) dataToUpdate.height = item.height;
                     
                     transaction.update(productRef, dataToUpdate);
+                    if (productData.stock < LOW_STOCK_THRESHOLD && newStock > productData.stock) {
+                        transaction.set(doc(collection(db, 'stockAlerts')), createRestockAlertData({ ...productData, id: item.productId } as Product, userRole));
+                    }
                 }
     
                 let isPartial = false;
@@ -1077,6 +1097,9 @@ function DashboardComponent({ clientsFromLogin }: { clientsFromLogin: Client[] }
                         stockMagasin: item.stockMagasin,
                         stockReserve: item.stockReserve,
                     });
+                    if (product.stock < LOW_STOCK_THRESHOLD && totalStock > product.stock) {
+                        batch.set(doc(collection(db, 'stockAlerts')), createRestockAlertData(product, userRole));
+                    }
                      if (userRole) {
                         const details = `Alerte de stock: M:${item.stockMagasin}, R:${item.stockReserve}.`;
                         await logHistory(userRole, 'stock_update', item.productId, details);

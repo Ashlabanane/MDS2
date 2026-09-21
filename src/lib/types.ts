@@ -205,4 +205,4 @@ export type Pallet = {
     locationGroups: string[];
 }
 
-export type ViewMode = 'category' | 'supplier' | 'shortage' | 'dlc' | 'margin' | 'inactive' | 'top' | 'alerts';
+export type ViewMode = 'category' | 'supplier' | 'shortage' | 'dlc' | 'margin' | 'inactive' | 'standby' | 'top' | 'alerts';

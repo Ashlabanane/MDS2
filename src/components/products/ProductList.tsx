@@ -279,6 +279,12 @@ export default function ProductList({
         });
     }
 
+      if (viewMode === 'standby') {
+        return products
+          .filter(product => product.isStandby)
+          .sort((a, b) => a.name.localeCompare(b.name));
+      }
+
     if (viewMode === 'top') {
       return topProducts;
     }
@@ -692,6 +698,11 @@ export default function ProductList({
                               <Archive className="h-4 w-4" />
                           </Button>
                         )}
+                        {canModify && viewMode === 'standby' && (
+                          <Button variant="outline" size="sm" onClick={() => handleStandbyRequest(product)}>
+                            <PlayCircle className="mr-2 h-4 w-4" /> Réactiver
+                          </Button>
+                        )}
                         {canModify && (
                           <>
                             <Button variant="outline" size="icon" onClick={() => handleOpenEditForm(product)}>
@@ -835,7 +846,7 @@ export default function ProductList({
   }
 
     const specialFilteredProducts = viewFilteredRecords;
-    if(['shortage', 'dlc', 'margin', 'inactive', 'top'].includes(viewMode)) {
+    if(['shortage', 'dlc', 'margin', 'inactive', 'standby', 'top'].includes(viewMode)) {
          return (
             <div className="space-y-2 pt-6">
               {specialFilteredProducts.length > 0 ? (
@@ -1032,6 +1043,12 @@ export default function ProductList({
                         </TooltipTrigger>
                         <TooltipContent className="md:hidden"><p>Inactifs</p></TooltipContent>
                     </Tooltip>
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <TabsTrigger value="standby" className="data-[state=active]:bg-primary/20"><PauseCircle className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">Stand-by</span></TabsTrigger>
+                        </TooltipTrigger>
+                        <TooltipContent className="md:hidden"><p>Stand-by</p></TooltipContent>
+                      </Tooltip>
                     <Tooltip>
                         <TooltipTrigger asChild>
                             <TabsTrigger value="top" className="data-[state=active]:bg-primary/20"><TrendingUp className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">Top Ventes</span></TabsTrigger>
