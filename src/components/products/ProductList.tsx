@@ -1,18 +1,19 @@
 
 "use client";
 
-import { useState, useMemo, useEffect, useRef, useDeferredValue, useCallback } from "react";
+import { useState, useMemo, useEffect, useRef, useDeferredValue } from "react";
 import dynamic from 'next/dynamic';
 import Image from "next/image";
-import type { Order, Product, Category, Location, Supplier, Rayon, ViewMode, Reception, ReceptionStatus, ReceptionItem, StockAlert } from "@/lib/types";
+import type { Order, Product, Category, Location, Supplier, Rayon, ViewMode, Reception, StockAlert, AppSettings, ProductStats, ProductInput } from "@/lib/types";
+import { findProductByBarcode } from "@/lib/barcode";
 import { useAuth } from "@/hooks/useAuth";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { Plus, Search, ScanLine, Pencil, Warehouse, Users, ListTree, PackageX, Archive, CalendarClock, ZoomIn, Package, X, BadgePercent, Minus, Check, Trash2, PauseCircle, PlayCircle, Hourglass, ArrowUp, ArrowDown, TrendingUp, Send, AlertTriangle, Sparkles } from "lucide-react";
+import { Plus, Search, ScanLine, Pencil, Warehouse, Users, ListTree, PackageX, Archive, CalendarClock, ZoomIn, Package, X, BadgePercent, Minus, Check, Trash2, PauseCircle, PlayCircle, Hourglass, ArrowUp, ArrowDown, TrendingUp,  AlertTriangle, Sparkles, MoreHorizontal } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import ProductForm from "./ProductForm";
 import BarcodeEditForm from "./BarcodeEditForm";
 import { DlcPicker } from "./StockEditDialog";
@@ -27,17 +28,15 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs,  TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatDistanceToNow, differenceInDays, parseISO, format, isPast } from 'date-fns';
 import { fr } from 'date-fns/locale';
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Label } from "../ui/label";
-import { calculateMargin, normalizeString } from "@/lib/utils";
+import {  normalizeString } from "@/lib/utils";
 import { useDebounce } from "@/hooks/use-debounce";
 import ProductDetailDialog from './ProductDetailDialog';
 import { useToast } from "@/hooks/use-toast";
-import { ScrollArea } from "../ui/scroll-area";
 import AlertsTab from '../alerts/AlertsTab';
 import PriceTagGenerator from "./PriceTagGenerator";
 
@@ -53,8 +52,10 @@ type ProductListProps = {
   rayons: Rayon[];
   receptions: Reception[];
   stockAlerts: StockAlert[];
-  onAddProduct: (product: Omit<Product, 'id' | 'image' >, newImage?: string) => void;
-  onUpdateProduct: (product: Product, newImage?: string) => void;
+  settings: AppSettings;
+  productStats: ProductStats;
+  onAddProduct: (product: ProductInput, newImage?: string) => void;
+  onUpdateProduct: (product: Product, newImage?: string, includeStock?: boolean) => void;
   onDeleteProduct: (productId: string) => void;
   onUpdateStock: (productId: string, newStock: number, dlc?: string) => void;
   onUpdateProductDetails: (productId: string, updates: Partial<Product>) => void;
@@ -86,6 +87,8 @@ export default function ProductList({
   rayons,
   receptions,
   stockAlerts,
+  settings,
+  productStats,
   onAddProduct,
   onUpdateProduct,
   onDeleteProduct,
@@ -157,85 +160,54 @@ export default function ProductList({
   }, [orders]);
 
 
+  const { lowStockThreshold, dlcWarningDays, dlcCriticalDays, lowMarginThreshold, inactiveAfterDays } = settings;
+
   const productInsights = useMemo(() => {
+    const now = new Date();
     return products.reduce(
       (acc, product) => {
-        if (product.stock <= 5) acc.lowStock += 1;
-        if (product.dlc) {
-          const daysRemaining = differenceInDays(parseISO(product.dlc), new Date());
-          if (daysRemaining <= 30) {
-            acc.expiring += 1;
-          }
+        if (product.isStandby) {
+          acc.standby += 1;
+          return acc;
         }
-        if (product.isStandby) acc.standby += 1;
+        if (product.stock <= lowStockThreshold) acc.lowStock += 1;
+        if (product.dlc && product.stock > 0 && differenceInDays(parseISO(product.dlc), now) <= dlcWarningDays) acc.expiring += 1;
         return acc;
       },
-      {
-        total: products.length,
-        lowStock: 0,
-        expiring: 0,
-        standby: 0,
-      }
+      { total: products.length, lowStock: 0, expiring: 0, standby: 0 }
     );
-  }, [products]);
+  }, [products, lowStockThreshold, dlcWarningDays]);
 
   const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setSearchValue(e.target.value);
   };
   
 
-  const productLastOrderDates = useMemo(() => {
-    const lastOrderDates = new Map<string, string>();
-    orders.forEach(order => {
-        order.items.forEach(item => {
-            const existingDate = lastOrderDates.get(item.productId);
-            if (!existingDate || new Date(order.date) > new Date(existingDate)) {
-                lastOrderDates.set(item.productId, order.date);
-            }
-        });
-    });
-    return lastOrderDates;
-  }, [orders]);
-  
+  // Statistiques calculées côté serveur, commandes archivées comprises.
+  const productLastOrderDates = useMemo(() => new Map(Object.entries(productStats.lastOrderDates)), [productStats]);
+
+  const productsById = useMemo(() => new Map(products.map(p => [p.id, p])), [products]);
+
   const topProducts = useMemo(() => {
     if (viewMode !== 'top') return [];
-
-    const sales: { [productId: string]: number } = {};
-    orders
-      .filter(o => o.status === 'Livré')
-      .forEach(o => {
-        o.items.forEach(item => {
-          const product = products.find(p => p.id === item.productId);
-          if (!product) return;
-          
-          let quantityInUnits = item.deliveredQuantity ?? item.originalQuantity;
-          if (product.isPack && !item.orderAsUnits) {
-            quantityInUnits *= (product.packQuantity || 1);
-          }
-          
-          sales[item.productId] = (sales[item.productId] || 0) + quantityInUnits;
-        });
-      });
-
-    return Object.entries(sales)
+    return Object.entries(productStats.deliveredUnits)
       .sort(([, a], [, b]) => b - a)
-      .map(([productId]) => products.find(p => p.id === productId))
+      .map(([productId]) => productsById.get(productId))
       .filter((p): p is Product => !!p);
-      
-  }, [viewMode, orders, products]);
+  }, [viewMode, productStats, productsById]);
 
   const viewFilteredRecords = useMemo(() => {
     const activeProducts = products.filter(product => !product.isStandby);
 
     if (viewMode === 'shortage') {
-      return activeProducts.filter(product => product.stock <= 5);
+      return activeProducts.filter(product => product.stock <= lowStockThreshold).sort((a, b) => a.stock - b.stock);
     }
 
     if (viewMode === 'dlc') {
       const filtered = activeProducts.filter(product => {
-        if (!product.dlc || product.stock === 0) return false;
+        if (!product.dlc || product.stock <= 0) return false;
         const daysRemaining = differenceInDays(parseISO(product.dlc), new Date());
-        return daysRemaining <= 30;
+        return daysRemaining <= dlcWarningDays;
       });
 
       return filtered.sort(
@@ -247,7 +219,7 @@ export default function ProductList({
 
     if (viewMode === 'margin') {
       const filtered = activeProducts.filter(
-        product => typeof product.margin === "number" && product.margin < 20
+        product => typeof product.margin === "number" && product.margin < lowMarginThreshold
       );
 
       return filtered.sort(
@@ -256,9 +228,9 @@ export default function ProductList({
     }
 
      if (viewMode === 'inactive') {
-        const twoWeeksAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000);
+        const twoWeeksAgo = new Date(Date.now() - inactiveAfterDays * 24 * 60 * 60 * 1000);
         const inactiveProducts = activeProducts.filter(product => {
-            if (product.stock === 0) return false;
+            if (product.stock <= 0) return false;
             const lastOrderDateStr = productLastOrderDates.get(product.id);
             if (!lastOrderDateStr) return true; // Never ordered
             return new Date(lastOrderDateStr) < twoWeeksAgo;
@@ -295,26 +267,15 @@ export default function ProductList({
     }
 
     return activeProducts;
-  }, [products, viewMode, productLastOrderDates, inactiveSortOrder, topProducts]);
+  }, [products, viewMode, productLastOrderDates, inactiveSortOrder, topProducts, lowStockThreshold, dlcWarningDays, lowMarginThreshold, inactiveAfterDays]);
 
   const filteredProducts = useMemo(() => {
     const trimmedSearch = deferredSearchTerm.trim();
-    if (trimmedSearch.length < 3) {
+    if (trimmedSearch.length < 2) {
       return viewFilteredRecords;
     }
-  
-    const productHasBarcode = (product: Product, barcode: string) => {
-        const oldBarcode = (product as any).barcode;
-        const oldBarcodes = (product as any).barcodes;
-        return product.barcode1 === barcode ||
-               product.barcode2 === barcode ||
-               product.cartonBarcode1 === barcode ||
-               product.cartonBarcode2 === barcode ||
-               (oldBarcode && oldBarcode === barcode) ||
-               (Array.isArray(oldBarcodes) && oldBarcodes.includes(barcode));
-    };
-    
-    const barcodeMatch = products.find(p => productHasBarcode(p, trimmedSearch));
+
+    const barcodeMatch = findProductByBarcode(products, trimmedSearch);
 
     if (barcodeMatch) {
       return [barcodeMatch];
@@ -335,7 +296,7 @@ export default function ProductList({
 
 
   const displaySearchTerm = debouncedSearchTerm.trim();
-  const shouldUseSearchResults = Boolean(deferredSearchTerm && deferredSearchTerm.length >= 3);
+  const shouldUseSearchResults = Boolean(deferredSearchTerm && deferredSearchTerm.trim().length >= 2);
   const hasMoreSearchResults = shouldUseSearchResults && visibleSearchCount < filteredProducts.length;
   const searchResultsToRender = shouldUseSearchResults
     ? filteredProducts.slice(0, visibleSearchCount)
@@ -386,32 +347,22 @@ export default function ProductList({
   
   const handleScan = (barcode: string) => {
     setIsScannerOpen(false);
-    const productHasBarcode = (product: Product, barcode: string) => {
-        const oldBarcode = (product as any).barcode;
-        const oldBarcodes = (product as any).barcodes;
-        return product.barcode1 === barcode ||
-               product.barcode2 === barcode ||
-               product.cartonBarcode1 === barcode ||
-               product.cartonBarcode2 === barcode ||
-               (oldBarcode && oldBarcode === barcode) ||
-               (Array.isArray(oldBarcodes) && oldBarcodes.includes(barcode));
-    };
-    const existingProduct = products.find(p => productHasBarcode(p, barcode));
+    const existingProduct = findProductByBarcode(products, barcode);
     if (existingProduct) {
         handleLocationEdit(existingProduct);
-    } else {
-      if (userRole === 'Patron') {
+    } else if (userRole === 'Patron') {
         setProductToEdit(null);
         setScannedBarcode(barcode);
         setIsFormOpen(true);
-      }
+    } else {
+        toast({ variant: "destructive", title: "Produit inconnu", description: `Aucun produit ne correspond au code ${barcode}.` });
     }
   }
 
-  const handleSave = (productData: Omit<Product, 'id' | 'image'>, newImage?: string) => {
+  const handleSave = (productData: ProductInput, newImage?: string) => {
     if (productToEdit) {
-        const updatedProduct = { ...productToEdit, ...productData };
-        onUpdateProduct(updatedProduct, newImage);
+        const updatedProduct = { ...productToEdit, ...productData } as Product;
+        onUpdateProduct(updatedProduct, newImage, 'stock' in productData);
     } else {
         onAddProduct(productData, newImage);
     }
@@ -451,10 +402,12 @@ export default function ProductList({
 
   const handleLocationSave = () => {
     if(locationEditProduct) {
+        const newStock = Number(editData.stock);
+        // Le stock n'est envoyé que s'il a été modifié : pas d'écrasement d'une valeur mise à jour entre-temps.
         onUpdateProductDetails(locationEditProduct.id, {
-            locationId: editData.location,
-            stock: Number(editData.stock),
-            dlc: editData.dlc?.toISOString(),
+            locationId: editData.location || undefined,
+            ...(newStock !== locationEditProduct.stock && !isNaN(newStock) ? { stock: newStock } : {}),
+            dlc: editData.dlc ? editData.dlc.toISOString() : (locationEditProduct.dlc ? '' : undefined),
             aisle: editData.aisle,
             rack: editData.rack,
             height: editData.height,
@@ -487,13 +440,28 @@ export default function ProductList({
   };
 
 
-  const getProductsForSubCategory = (subCategoryName: string) => {
-    return filteredProducts.filter(p => p.subCategory === subCategoryName);
-  }
+  // Regroupements calculés une seule fois par liste filtrée (au lieu d'un filtre par sous-catégorie).
+  const productsByGroup = useMemo(() => {
+    const bySub = new Map<string, Product[]>();
+    const byCategoryOnly = new Map<string, Product[]>();
+    const bySupplier = new Map<string, Product[]>();
+    const unclassified: Product[] = [];
+    const push = (map: Map<string, Product[]>, key: string, p: Product) => {
+      const list = map.get(key);
+      if (list) list.push(p);
+      else map.set(key, [p]);
+    };
+    for (const p of filteredProducts) {
+      if (p.subCategoryId) push(bySub, p.subCategoryId, p);
+      else if (p.categoryId) push(byCategoryOnly, p.categoryId, p);
+      else unclassified.push(p);
+      if (p.supplierId) push(bySupplier, p.supplierId, p);
+    }
+    return { bySub, byCategoryOnly, bySupplier, unclassified };
+  }, [filteredProducts]);
 
-  const getProductsForSupplier = (supplierId: string) => {
-    return filteredProducts.filter(p => p.supplierId === supplierId);
-  }
+  const getProductsForSubCategory = (subCategoryId: string) => productsByGroup.bySub.get(subCategoryId) ?? [];
+  const getProductsForSupplier = (supplierId: string) => productsByGroup.bySupplier.get(supplierId) ?? [];
   
   const canModify = userRole === 'Patron';
   const canModifyStock = userRole === 'Patron' || userRole === 'Magasin' || userRole === 'Dépôt';
@@ -503,7 +471,7 @@ export default function ProductList({
     const dlcDate = parseISO(dlc);
     if (isPast(dlcDate)) return "bg-red-500 text-white";
     const daysRemaining = differenceInDays(dlcDate, new Date());
-    if (daysRemaining <= 7) return "bg-yellow-400 text-black";
+    if (daysRemaining <= dlcCriticalDays) return "bg-yellow-400 text-black";
     return "";
   }
 
@@ -686,9 +654,9 @@ export default function ProductList({
                       </AlertDialog>
                     ) : (
                       <>
-                        {canQuickAdd && (
+                        {canQuickAdd && !product.isStandby && (
                           <>
-                            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => handleOpenQuickAdd(product)}>
+                            <Button variant="outline" size="icon" className="h-8 w-8" onClick={() => handleOpenQuickAdd(product)} aria-label="Mettre au panier">
                               <Plus className="h-4 w-4" />
                             </Button>
                           </>
@@ -753,35 +721,55 @@ export default function ProductList({
   }
 
   const categoryView = useMemo(() => {
-    return mainCategories.map(category => {
-      const subCats = getSubCategories(category.id);
-      const subCatsWithProducts = subCats.filter(sc => getProductsForSubCategory(sc.name).length > 0);
-      
-      if (subCatsWithProducts.length === 0) return null;
-      
+    const sections = mainCategories.map(category => {
+      const subCatsWithProducts = getSubCategories(category.id).filter(sc => getProductsForSubCategory(sc.id).length > 0);
+      const directProducts = productsByGroup.byCategoryOnly.get(category.id) ?? [];
+      if (subCatsWithProducts.length === 0 && directProducts.length === 0) return null;
+      const count = directProducts.length + subCatsWithProducts.reduce((n, sc) => n + getProductsForSubCategory(sc.id).length, 0);
+
       return (
         <AccordionItem value={category.id} key={category.id} className="border rounded-md px-4 bg-card">
-          <AccordionTrigger className="text-lg font-semibold hover:no-underline">{category.name.toUpperCase()}</AccordionTrigger>
+          <AccordionTrigger className="text-lg font-semibold hover:no-underline">
+            <span>{category.name.toUpperCase()} <span className="ml-2 text-sm font-normal text-muted-foreground">({count})</span></span>
+          </AccordionTrigger>
           <AccordionContent>
             <Accordion type="multiple" className="w-full space-y-1">
               {subCatsWithProducts.map(subCategory => {
-                const productsInSubCat = getProductsForSubCategory(subCategory.name);
+                const productsInSubCat = getProductsForSubCategory(subCategory.id);
                 return (
                   <AccordionItem value={subCategory.id} key={subCategory.id} className="border-t">
-                    <AccordionTrigger className="pl-4">{subCategory.name.toUpperCase()}</AccordionTrigger>
-                    <AccordionContent className="pl-8 pt-4 space-y-2">
+                    <AccordionTrigger className="pl-4">{subCategory.name.toUpperCase()} ({productsInSubCat.length})</AccordionTrigger>
+                    <AccordionContent className="pl-2 sm:pl-8 pt-4 space-y-2">
                         {productsInSubCat.map(renderProductItem)}
                     </AccordionContent>
                   </AccordionItem>
                 )
               })}
+              {directProducts.length > 0 && (
+                <AccordionItem value={`${category.id}-direct`} className="border-t">
+                  <AccordionTrigger className="pl-4 italic">Sans sous-catégorie ({directProducts.length})</AccordionTrigger>
+                  <AccordionContent className="pl-2 sm:pl-8 pt-4 space-y-2">{directProducts.map(renderProductItem)}</AccordionContent>
+                </AccordionItem>
+              )}
             </Accordion>
           </AccordionContent>
         </AccordionItem>
       )
     }).filter(Boolean);
+
+    if (productsByGroup.unclassified.length > 0) {
+      sections.push(
+        <AccordionItem value="__unclassified" key="__unclassified" className="border rounded-md px-4 bg-card">
+          <AccordionTrigger className="text-lg font-semibold hover:no-underline italic">
+            Non classés ({productsByGroup.unclassified.length})
+          </AccordionTrigger>
+          <AccordionContent className="pt-4 space-y-2">{productsByGroup.unclassified.map(renderProductItem)}</AccordionContent>
+        </AccordionItem>
+      );
+    }
+    return sections;
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mainCategories, getSubCategories, filteredProducts, userRole, viewMode, quickAddState, deleteMode, demandedQuantities, productLastOrderDates, parentDemandedQuantities]);
+  }, [mainCategories, getSubCategories, productsByGroup, userRole, viewMode, quickAddState, deleteMode, demandedQuantities, productLastOrderDates, parentDemandedQuantities]);
 
   const supplierView = useMemo(() => {
     const suppliersWithProducts = suppliers.filter(s => getProductsForSupplier(s.id).length > 0);
@@ -797,7 +785,7 @@ export default function ProductList({
         )
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [suppliers, filteredProducts, userRole, viewMode, quickAddState, deleteMode, demandedQuantities, productLastOrderDates, parentDemandedQuantities]);
+  }, [suppliers, productsByGroup, userRole, viewMode, quickAddState, deleteMode, demandedQuantities, productLastOrderDates, parentDemandedQuantities]);
   
   const renderView = () => {
     if (viewMode === 'alerts') {
@@ -873,216 +861,130 @@ export default function ProductList({
       }
   }
 
-  const statHighlights = [
-    {
-      label: "Total produits",
-      value: productInsights.total,
-      subLabel: "Utilisez les onglets ci-dessous pour changer de perspective rapidement.",
-      icon: Package,
-      accent: "text-primary",
-    },
-    {
-      label: "Ruptures potentielles",
-      value: productInsights.lowStock,
-      subLabel: "Stock <= 5",
-      icon: PackageX,
-      accent: "text-amber-600",
-    },
-    {
-      label: "DLC < 30 jours",
-      value: productInsights.expiring,
-      subLabel: "Controle prioritaire",
-      icon: CalendarClock,
-      accent: "text-rose-500",
-    },
-    {
-      label: "Stand-by",
-      value: productInsights.standby,
-      subLabel: "Masques du flux",
-      icon: PauseCircle,
-      accent: "text-muted-foreground",
-    },
+  const isPatron = userRole === 'Patron';
+  const statHighlights: { label: string; value: number; icon: typeof Package; accent: string; view?: ViewMode }[] = [
+    { label: "Produits", value: productInsights.total, icon: Package, accent: "text-primary", view: "category" },
+    { label: `Stock ≤ ${lowStockThreshold}`, value: productInsights.lowStock, icon: PackageX, accent: "text-amber-600", view: isPatron ? "shortage" : undefined },
+    { label: `DLC < ${dlcWarningDays} j`, value: productInsights.expiring, icon: CalendarClock, accent: "text-rose-600", view: isPatron ? "dlc" : undefined },
+    { label: "Stand-by", value: productInsights.standby, icon: PauseCircle, accent: "text-muted-foreground", view: isPatron ? "standby" : undefined },
   ];
 
-
+  const views: { value: ViewMode; label: string; icon: typeof Package; patronOnly?: boolean }[] = [
+    { value: "category", label: "Catégories", icon: ListTree },
+    { value: "supplier", label: "Fournisseurs", icon: Users },
+    { value: "alerts", label: "Alertes", icon: AlertTriangle },
+    { value: "shortage", label: "Ruptures", icon: PackageX, patronOnly: true },
+    { value: "dlc", label: "DLC", icon: CalendarClock, patronOnly: true },
+    { value: "margin", label: "Marges", icon: BadgePercent, patronOnly: true },
+    { value: "inactive", label: "Inactifs", icon: Hourglass, patronOnly: true },
+    { value: "standby", label: "Stand-by", icon: PauseCircle, patronOnly: true },
+    { value: "top", label: "Top ventes", icon: TrendingUp, patronOnly: true },
+  ];
+  const hasOpenAlert = stockAlerts.some((a) => a.status === 'Ouvert');
 
   return (
-    <div className="space-y-6">
-      <Card className="bg-gradient-to-br from-primary/10 via-primary/5 to-background border-primary/20 shadow-sm">
-        <CardContent className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between p-6">
-          <div className="flex-grow space-y-2">
-            <div className="relative">
-              <Search className="absolute left-4 top-1/2 -translate-y-1/2 h-5 w-5 text-primary/70" />
-              <Input
-                ref={searchInputRef}
-                type="search"
-                placeholder="Rechercher (3+ caractères)..."
-                className="h-12 w-full pl-12 pr-12 text-base bg-background/70 border-none shadow-inner focus-visible:ring-primary/40"
-                value={searchValue}
-                onChange={handleSearchChange}
-              />
-              {searchValue && (
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="absolute right-3 top-1/2 -translate-y-1/2 h-7 w-7 text-muted-foreground hover:text-primary"
-                  onClick={() => setSearchValue("")}
-                >
-                  <X className="h-4 w-4" />
-                </Button>
-              )}
-            </div>
+    <div className="space-y-4">
+      <div className="grid grid-cols-4 gap-2 sm:gap-3">
+        {statHighlights.map(({ label, value, icon: Icon, accent, view }) => {
+          const content = (
+            <>
+              <span className="flex items-center justify-between gap-1">
+                <span className="truncate text-[11px] font-medium text-muted-foreground sm:text-sm">{label}</span>
+                <Icon className={`hidden h-4 w-4 shrink-0 sm:block ${accent}`} aria-hidden />
+              </span>
+              <span className="block text-lg font-semibold tabular-nums sm:text-2xl">{value}</span>
+            </>
+          );
+          return view ? (
+            <button
+              key={label}
+              type="button"
+              onClick={() => setViewMode(view)}
+              aria-pressed={viewMode === view}
+              className={`rounded-xl border bg-card p-2.5 text-left shadow-[0_1px_2px_rgba(15,23,42,0.05)] transition-colors hover:border-primary/40 active:scale-[0.98] sm:p-4 ${viewMode === view ? "border-primary/50 ring-1 ring-primary/30" : ""}`}
+            >
+              {content}
+            </button>
+          ) : (
+            <div key={label} className="rounded-xl border bg-card p-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.05)] sm:p-4">{content}</div>
+          );
+        })}
+      </div>
+
+      {/* Barre de recherche collée en haut pendant le défilement de la liste. */}
+      <div className="sticky top-14 z-20 -mx-3 border-b bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:mx-0 sm:rounded-xl sm:border sm:px-3 lg:top-2">
+        <div className="flex items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              ref={searchInputRef}
+              type="search"
+              placeholder="Rechercher ou scanner…"
+              className="h-11 w-full pl-10 pr-10 text-base [&::-webkit-search-cancel-button]:hidden"
+              value={searchValue}
+              onChange={handleSearchChange}
+            />
+            {searchValue && (
+              <Button variant="ghost" size="icon" className="absolute right-0.5 top-1/2 h-10 w-10 -translate-y-1/2 text-muted-foreground" onClick={() => setSearchValue("")} aria-label="Effacer la recherche">
+                <X className="h-4 w-4" />
+              </Button>
+            )}
           </div>
-          <TooltipProvider delayDuration={200}>
-            <div className="flex flex-wrap items-center gap-2">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="secondary"
-                    size="icon"
-                    className="h-11 w-11 rounded-full bg-white/70 text-primary shadow-sm hover:bg-white"
-                    onClick={() => setIsScannerOpen(true)}
-                  >
-                    <ScanLine className="h-4 w-4" />
+          <Button variant="outline" size="icon" className="h-11 w-11 shrink-0" onClick={() => setIsScannerOpen(true)} aria-label="Scanner un produit">
+            <ScanLine className="h-5 w-5" />
+          </Button>
+          {canModify && (
+            <div className="flex shrink-0 items-center gap-2">
+              <Button variant="outline" className="hidden h-11 px-3 sm:inline-flex" onClick={() => setIsPriceTagGeneratorOpen(true)}>
+                <Sparkles className="mr-2 h-4 w-4" />Vignettes
+              </Button>
+              <Button variant={deleteMode ? "destructive" : "outline"} size="icon" className={deleteMode ? "h-11 w-11" : "hidden h-11 w-11 sm:inline-flex"} onClick={() => setDeleteMode(!deleteMode)} aria-label={deleteMode ? "Quitter le mode suppression" : "Mode suppression"} aria-pressed={deleteMode}>
+                <Trash2 className="h-4 w-4" />
+              </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="icon" className="h-11 w-11 sm:hidden" aria-label="Autres actions">
+                    <MoreHorizontal className="h-5 w-5" />
                   </Button>
-                </TooltipTrigger>
-                <TooltipContent>Scanner un produit</TooltipContent>
-              </Tooltip>
-              {canModify && (
-                <>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                        <Button
-                            variant="outline"
-                            className="h-11 px-5"
-                            onClick={() => setIsPriceTagGeneratorOpen(true)}
-                        >
-                            <Sparkles className="mr-2 h-4 w-4" /> Vignettes
-                        </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Générer des vignettes de prix</TooltipContent>
-                  </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant={deleteMode ? "destructive" : "outline"}
-                        size="icon"
-                        className="h-11 w-11"
-                        onClick={() => setDeleteMode(!deleteMode)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent>Mode suppression</TooltipContent>
-                  </Tooltip>
-                  <Button
-                    className="h-11 px-5 bg-primary text-primary-foreground shadow-lg hover:bg-primary/90"
-                    onClick={handleAdd}
-                  >
-                    <Plus className="mr-2 h-4 w-4" /> Nouveau produit
-                  </Button>
-                </>
-              )}
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuItem onClick={() => setIsPriceTagGeneratorOpen(true)}><Sparkles className="mr-2 h-4 w-4" />Vignettes de prix</DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => setDeleteMode(!deleteMode)}><Trash2 className="mr-2 h-4 w-4" />{deleteMode ? "Quitter le mode suppression" : "Mode suppression"}</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button className="h-11 px-3 sm:px-4" onClick={handleAdd} aria-label="Nouveau produit">
+                <Plus className="h-4 w-4 sm:mr-2" /><span className="hidden sm:inline">Nouveau produit</span>
+              </Button>
             </div>
-          </TooltipProvider>
-        </CardContent>
-      </Card>
-        
+          )}
+        </div>
+      </div>
+
     <Tabs value={viewMode} onValueChange={(value) => setViewMode(value as ViewMode)}>
-        <div className="flex justify-between items-center">
-            <TabsList>
-              <TooltipProvider>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <TabsTrigger value="category" className="data-[state=active]:bg-primary/20"><ListTree className="h-4 w-4 md:mr-2"/> <span className="hidden md:inline">Catégorie</span></TabsTrigger>
-                  </TooltipTrigger>
-                  <TooltipContent className="md:hidden"><p>Catégorie</p></TooltipContent>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <TabsTrigger value="supplier" className="data-[state=active]:bg-primary/20"><Users className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">Fournisseur</span></TabsTrigger>
-                  </TooltipTrigger>
-                   <TooltipContent className="md:hidden"><p>Fournisseur</p></TooltipContent>
-                </Tooltip>
-                 <Tooltip>
-                  <TooltipTrigger asChild>
-                    <TabsTrigger value="alerts" className="data-[state=active]:bg-primary/20 relative"><AlertTriangle className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">Alertes</span>
-                     {receptions.some(r => r.status === 'Alerte') && (
-                       <span className="absolute -top-1 -right-1 flex h-3 w-3">
-                         <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                         <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
-                       </span>
-                     )}
-                    </TabsTrigger>
-                  </TooltipTrigger>
-                   <TooltipContent className="md:hidden"><p>Alertes</p></TooltipContent>
-                </Tooltip>
-                {userRole === 'Patron' && 
-                  <>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <TabsTrigger value="shortage" className="data-[state=active]:bg-primary/20"><PackageX className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">Rupture</span></TabsTrigger>
-                      </TooltipTrigger>
-                      <TooltipContent className="md:hidden"><p>Rupture</p></TooltipContent>
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <TabsTrigger value="dlc" className="data-[state=active]:bg-primary/20"><CalendarClock className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">DLC</span></TabsTrigger>
-                      </TooltipTrigger>
-                      <TooltipContent className="md:hidden"><p>DLC</p></TooltipContent>
-                    </Tooltip>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <TabsTrigger value="margin" className="data-[state=active]:bg-primary/20"><BadgePercent className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">Marge</span></TabsTrigger>
-                      </TooltipTrigger>
-                      <TooltipContent className="md:hidden"><p>Marge</p></TooltipContent>
-                    </Tooltip>
-                    <Tooltip>
-                        <TooltipTrigger asChild>
-                            <TabsTrigger value="inactive" className="data-[state=active]:bg-primary/20"><Hourglass className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">Inactifs</span></TabsTrigger>
-                        </TooltipTrigger>
-                        <TooltipContent className="md:hidden"><p>Inactifs</p></TooltipContent>
-                    </Tooltip>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <TabsTrigger value="standby" className="data-[state=active]:bg-primary/20"><PauseCircle className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">Stand-by</span></TabsTrigger>
-                        </TooltipTrigger>
-                        <TooltipContent className="md:hidden"><p>Stand-by</p></TooltipContent>
-                      </Tooltip>
-                    <Tooltip>
-                        <TooltipTrigger asChild>
-                            <TabsTrigger value="top" className="data-[state=active]:bg-primary/20"><TrendingUp className="h-4 w-4 md:mr-2"/><span className="hidden md:inline">Top Ventes</span></TabsTrigger>
-                        </TooltipTrigger>
-                        <TooltipContent className="md:hidden"><p>Top Ventes</p></TooltipContent>
-                    </Tooltip>
-                  </>
-                }
-              </TooltipProvider>
+        <div className="flex items-center justify-between gap-2">
+            <TabsList className="no-scrollbar h-auto w-full justify-start overflow-x-auto sm:w-auto">
+              {views
+                .filter((v) => !v.patronOnly || isPatron)
+                .map(({ value, label, icon: Icon }) => (
+                  <TabsTrigger key={value} value={value} className="relative shrink-0 gap-1.5 px-3 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
+                    <Icon className="h-4 w-4" aria-hidden />
+                    {label}
+                    {value === "alerts" && hasOpenAlert && (
+                      <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-red-500" aria-label="Alerte ouverte" />
+                    )}
+                  </TabsTrigger>
+                ))}
             </TabsList>
             {viewMode === 'inactive' && (
-                <Button variant="outline" size="sm" onClick={() => setInactiveSortOrder(prev => prev === 'asc' ? 'desc' : 'asc')}>
+                <Button variant="outline" size="sm" className="shrink-0" onClick={() => setInactiveSortOrder(prev => prev === 'asc' ? 'desc' : 'asc')}>
                     {inactiveSortOrder === 'asc' ? <ArrowUp className="mr-2 h-4 w-4" /> : <ArrowDown className="mr-2 h-4 w-4" />}
-                    Tri: {inactiveSortOrder === 'asc' ? 'Ancien' : 'Récent'}
+                    {inactiveSortOrder === 'asc' ? 'Ancien' : 'Récent'}
                 </Button>
             )}
         </div>
         {renderView()}
     </Tabs>
 
-     <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        {statHighlights.map(({ label, value, subLabel, icon: Icon, accent }) => (
-          <Card key={label} className="border-muted bg-card/80 backdrop-blur">
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-              <CardTitle className="text-sm font-medium text-muted-foreground">{label}</CardTitle>
-              <Icon className={`h-4 w-4 ${accent}`} />
-            </CardHeader>
-            <CardContent>
-              <div className="text-2xl font-semibold">{value}</div>
-              <p className="text-xs text-muted-foreground">{subLabel}</p>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
 
       <ProductForm 
         isOpen={isFormOpen} 

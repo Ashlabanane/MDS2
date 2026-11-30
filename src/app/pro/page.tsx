@@ -1,481 +1,279 @@
-
-
 "use client";
 
-import { useAuth } from "@/hooks/useAuth";
-import { useRouter } from "next/navigation";
-import React, { useEffect, useState, useMemo, useCallback } from "react";
-import { Loader2, Plus, Minus, ShoppingCart, Trash2, List, LogOut, ChevronDown, Search, History } from "lucide-react";
-import { Card, CardContent, CardHeader, CardTitle, CardFooter, CardDescription } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { collection, onSnapshot, addDoc, doc, setDoc } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import { Product, Order, OrderItem, OrderStatus, Category, Client as ClientType } from "@/lib/types";
-import { Input } from "@/components/ui/input";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { getPriceHT } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
-import { useToast } from "@/hooks/use-toast";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import Link from "next/link";
-import { Separator } from "@/components/ui/separator";
+import { useRouter } from "next/navigation";
+import { Minus, Plus, RotateCcw, Search, Star, X } from "lucide-react";
+import { usePro } from "@/components/pro/ProContext";
+import { formatEuro } from "@/lib/pricing";
+import { cn, normalizeString } from "@/lib/utils";
+import { runAction } from "@/lib/action";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import type { ProProduct } from "@/server/services/pro";
 
-type CartItem = {
-  product: Product;
-  quantity: number;
-};
+const PAGE = 36;
+type Sort = "name" | "price-asc" | "price-desc";
 
-function ProductCard({ product, cartItem, onQuantityChange, customPrice }: { product: Product, cartItem: CartItem | undefined, onQuantityChange: (product: Product, quantity: number) => void, customPrice?: number }) {
-    let price: number | undefined;
-
-    if (customPrice !== undefined) {
-        price = customPrice;
-    } else if (product.isPack && product.packQuantity && product.sellingPrice) {
-        price = product.sellingPrice * product.packQuantity;
-    } else {
-        price = product.sellingPrice;
-    }
-    
-    return (
-        <Card key={product.id} className="flex flex-col bg-white overflow-hidden group">
-            <CardHeader className="p-0">
-                 <Image src={product.image} alt={product.name} width={300} height={200} className="w-full h-40 object-cover transition-transform duration-300 group-hover:scale-105" />
-            </CardHeader>
-            <CardContent className="flex-grow p-4 flex flex-col">
-                <CardTitle className="text-base h-10 leading-tight mb-2">{product.name.toUpperCase()}</CardTitle>
-                {product.isPack && <Badge variant="secondary" className="mb-2 w-fit">Pack de {product.packQuantity}</Badge>}
-                <div className="mt-auto">
-                    <p className="text-lg font-bold text-primary">{price ? `${price.toFixed(2)} €` : 'Prix sur devis'}</p>
-                    {product.isPack && <p className="text-xs text-muted-foreground -mt-1">pour le pack</p>}
-                </div>
-            </CardContent>
-            <CardFooter className="p-4 bg-gray-50">
-                {cartItem ? (
-                    <div className="flex items-center gap-2 w-full">
-                        <Button size="icon" variant="outline" onClick={() => onQuantityChange(product, cartItem.quantity - 1)}><Minus className="h-4 w-4"/></Button>
-                        <Input type="number" value={cartItem.quantity} onChange={(e) => onQuantityChange(product, parseInt(e.target.value) || 0)} className="w-16 text-center" />
-                        <Button size="icon" variant="outline" onClick={() => onQuantityChange(product, cartItem.quantity + 1)}><Plus className="h-4 w-4"/></Button>
-                    </div>
-                ) : (
-                    <Button className="w-full" onClick={() => onQuantityChange(product, 1)}>Ajouter</Button>
-                )}
-            </CardFooter>
-        </Card>
-    );
+function packLabel(p: ProProduct) {
+  if (p.isPricePerKg) return "Prix au kilo";
+  if (p.isPack && p.packQuantity) return `Carton de ${p.packQuantity}`;
+  return "À l'unité";
 }
 
-function CartPopover({ cart, totals, onQuantityChange, onPlaceOrder }: { 
-    cart: CartItem[], 
-    totals: { totalHT: number, totalTTC: number, taxes: { [key: string]: number }},
-    onQuantityChange: (product: Product, quantity: number) => void,
-    onPlaceOrder: () => void,
-}) {
-    return (
-        <Popover>
-            <PopoverTrigger asChild>
-                <Button variant="outline" className="relative">
-                    <ShoppingCart className="mr-2 h-4 w-4"/>
-                    Panier
-                    {cart.length > 0 && <Badge className="absolute -top-2 -right-2 h-5 w-5 p-0 flex items-center justify-center">{cart.length}</Badge>}
-                </Button>
-            </PopoverTrigger>
-            <PopoverContent className="w-80">
-                <div className="grid gap-4">
-                    <div className="space-y-2">
-                        <h4 className="font-medium leading-none">Votre Panier</h4>
-                        <p className="text-sm text-muted-foreground">Vérifiez vos articles avant de valider.</p>
-                    </div>
-                     <Separator />
-                    {cart.length === 0 ? (
-                        <p className="text-muted-foreground text-center py-4">Votre panier est vide.</p>
-                    ) : (
-                        <>
-                            <ScrollArea className="h-64">
-                                <div className="space-y-4 pr-4">
-                                {cart.map(item => (
-                                    <div key={item.product.id} className="flex justify-between items-start">
-                                        <div>
-                                            <p className="font-semibold text-sm leading-tight">{item.product.name.toUpperCase()}</p>
-                                            <p className="text-xs text-muted-foreground">Qté: {item.quantity}</p>
-                                        </div>
-                                         <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => onQuantityChange(item.product, 0)}>
-                                            <Trash2 className="h-4 w-4 text-destructive"/>
-                                        </Button>
-                                    </div>
-                                ))}
-                                </div>
-                            </ScrollArea>
-                             <Separator />
-                             <div className="space-y-2 text-right">
-                                 <p className="text-sm">Total HT: <span className="font-semibold">{totals.totalHT.toFixed(2)} €</span></p>
-                                  {Object.entries(totals.taxes).map(([rate, amount]) => (
-                                     <p key={rate} className="text-xs text-muted-foreground">Dont TVA {rate}%: {amount.toFixed(2)} €</p>
-                                  ))}
-                                 <p className="text-lg font-bold">Total TTC: <span className="text-primary">{totals.totalTTC.toFixed(2)} €</span></p>
-                            </div>
-                             <Separator />
-                             <Button asChild><Link href="/pro/cart">Accéder au panier</Link></Button>
-                             <Button onClick={onPlaceOrder}>Valider et envoyer la commande</Button>
-                        </>
-                    )}
-                </div>
-            </PopoverContent>
-        </Popover>
-    )
-}
-
-export default function ProPortalPage() {
-  const { userRole, client, isAuthenticated, setIsAuthenticated, setClient } = useAuth();
-  const router = useRouter();
-  const { toast } = useToast();
-
-  const [products, setProducts] = useState<Product[]>([]);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState("");
-  const [allClients, setAllClients] = useState<ClientType[]>([]);
-
-  useEffect(() => {
-    if (!isAuthenticated && (userRole !== 'Pro' && userRole !== 'Patron')) {
-      router.push('/');
-    }
-  }, [isAuthenticated, userRole, router]);
-
-  useEffect(() => {
-    const productsUnsubscribe = onSnapshot(collection(db, "products"), (snapshot) => {
-        const fetchedProducts: Product[] = [];
-        snapshot.forEach(doc => {
-            if (!doc.data().isStandby) {
-                fetchedProducts.push({ id: doc.id, ...doc.data() } as Product);
-            }
-        });
-        setProducts(fetchedProducts.sort((a,b) => a.name.localeCompare(b.name)));
-        if (userRole !== 'Patron') {
-            setIsLoading(false);
-        }
-    });
-    
-    const categoriesUnsubscribe = onSnapshot(collection(db, "categories"), (snapshot) => {
-        const fetchedCategories: Category[] = [];
-        snapshot.forEach(doc => fetchedCategories.push({id: doc.id, ...doc.data()} as Category));
-        setCategories(fetchedCategories);
-    });
-    
-    if (client?.id) {
-        const savedCart = localStorage.getItem(`cart_${client.id}`);
-        if (savedCart) {
-            try {
-                const parsedCart = JSON.parse(savedCart);
-                setCart(parsedCart);
-            } catch(e) {
-                console.error("Failed to parse cart from localStorage", e);
-                localStorage.removeItem(`cart_${client.id}`);
-            }
-        }
-    }
-
-    let clientUnsub: (() => void) | undefined;
-    if (userRole === 'Patron') {
-        setIsLoading(true);
-        clientUnsub = onSnapshot(collection(db, "clients"), (snapshot) => {
-            const fetchedClients: ClientType[] = [];
-            snapshot.forEach(doc => fetchedClients.push({ id: doc.id, ...doc.data() } as ClientType));
-            setAllClients(fetchedClients);
-            setIsLoading(false);
-        }, () => setIsLoading(false));
-    }
-
-
-    return () => {
-        productsUnsubscribe();
-        categoriesUnsubscribe();
-        if (clientUnsub) {
-            clientUnsub();
-        }
-    }
-  }, [client?.id, userRole]);
-
-  useEffect(() => {
-    if (client?.id && !isLoading) {
-        localStorage.setItem(`cart_${client.id}`, JSON.stringify(cart));
-    }
-  }, [cart, client, isLoading]);
-  
-  const visibleProducts = useMemo(() => {
-    if (!client) return [];
-    if (client.availableProductIds && client.availableProductIds.length > 0) {
-        const availableIds = new Set(client.availableProductIds);
-        return products.filter(p => availableIds.has(p.id));
-    }
-    return products;
-  }, [products, client]);
-  
-  const mainCategories = useMemo(() => categories.filter(c => !c.parentId).sort((a,b)=>a.name.localeCompare(b.name)), [categories]);
-  
-  const getSubCategories = useCallback((parentId: string) => {
-    return categories.filter(c => c.parentId === parentId).sort((a,b)=>a.name.localeCompare(b.name));
-  }, [categories]);
-  
-  const getProductsForSubCategory = useCallback((subCategoryName: string) => {
-    return visibleProducts.filter(p => p.subCategory === subCategoryName);
-  }, [visibleProducts]);
-
-  const handleLogout = () => {
-    setIsAuthenticated(false);
-    setClient(null);
-    router.push('/');
-  }
-  
-  const handleQuantityChange = (product: Product, quantity: number) => {
-    setCart(currentCart => {
-      const existingItem = currentCart.find(item => item.product.id === product.id);
-      if (quantity <= 0) {
-        return currentCart.filter(item => item.product.id !== product.id);
-      }
-      if (existingItem) {
-        return currentCart.map(item =>
-          item.product.id === product.id ? { ...item, quantity } : item
-        );
-      }
-      return [...currentCart, { product, quantity }];
-    });
-  };
-
-  const totals = useMemo(() => {
-    let totalHT = 0;
-    let totalTTC = 0;
-    const taxes: { [key: string]: number } = {};
-
-    cart.forEach(item => {
-      const customPrice = client?.customPrices?.[item.product.id];
-      const sellingPrice = customPrice !== undefined ? customPrice : (item.product.sellingPrice || 0);
-      const tva = item.product.tva || '20';
-      const priceHT = getPriceHT(sellingPrice, tva);
-
-      const itemTotalTTC = sellingPrice * item.quantity;
-      const itemTotalHT = priceHT * item.quantity;
-      
-      totalTTC += itemTotalTTC;
-      totalHT += itemTotalHT;
-
-      if (!taxes[tva]) taxes[tva] = 0;
-      taxes[tva] += itemTotalTTC - itemTotalHT;
-    });
-
-    return { totalHT, totalTTC, taxes };
-  }, [cart, client]);
-
-  const filteredProducts = useMemo(() => {
-    if (!searchTerm) return visibleProducts;
-    return visibleProducts.filter(p => p.name.toLowerCase().includes(searchTerm.toLowerCase()));
-  }, [visibleProducts, searchTerm]);
-
-  const handlePlaceOrder = async () => {
-    if (cart.length === 0 || !client) return;
-
-    const orderItems: OrderItem[] = cart.map(item => {
-       const customPrice = client?.customPrices?.[item.product.id];
-       const sellingPrice = customPrice !== undefined ? customPrice : (item.product.sellingPrice || 0);
-       return {
-            productId: item.product.id,
-            productName: item.product.name,
-            originalQuantity: item.quantity,
-            quantity: item.quantity, 
-            orderAsUnits: !item.product.isPack, // This assumption needs to be refined
-            sellingPrice: sellingPrice,
-            tva: item.product.tva,
-        }
-    });
-    
-    const orderData = {
-        name: `${client.name} - Commande`,
-        requester: client.name,
-        clientId: client.id,
-        items: orderItems,
-        status: 'En attente' as OrderStatus,
-        date: new Date().toISOString(),
-    };
-
-    try {
-        const docRef = await addDoc(collection(db, "orders"), orderData);
-        await setDoc(doc(db, `orders/${docRef.id}/events`, 'created'), {
-            type: 'order_placed',
-            timestamp: new Date().toISOString(),
-            clientName: client.name,
-        });
-
-        toast({
-            title: "Commande envoyée !",
-            description: "Votre commande a été transmise. Vous recevrez un devis prochainement."
-        });
-        setCart([]);
-        localStorage.removeItem(`cart_${client.id}`);
-    } catch (error) {
-        console.error("Error placing order: ", error);
-        toast({
-            variant: "destructive",
-            title: "Erreur",
-            description: "Votre commande n'a pas pu être envoyée."
-        });
-    }
-  };
-
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center min-h-screen bg-background">
-        <Loader2 className="h-16 w-16 animate-spin text-primary" />
-      </div>
-    );
-  }
-
-  if (userRole === 'Patron' && !client) {
-    return (
-        <div className="min-h-screen bg-gray-50">
-           <header className="sticky top-0 bg-white shadow-sm z-10">
-                <div className="container mx-auto px-4 sm:px-6 lg:px-8">
-                    <div className="flex justify-between items-center h-16">
-                         <h1 className="text-xl sm:text-2xl font-bold font-headline text-foreground">
-                            Portail Pro: <span className="text-primary">Accès Patron</span>
-                        </h1>
-                         <Button onClick={handleLogout} variant="outline" size="icon"><LogOut className="h-4 w-4"/></Button>
-                    </div>
-                </div>
-            </header>
-            <main className="container mx-auto p-4 sm:p-6 lg:p-8">
-                <Card>
-                    <CardHeader>
-                        <CardTitle>Sélectionner un client</CardTitle>
-                        <CardDescription>
-                            Veuillez sélectionner un client pour consulter son portail professionnel.
-                        </CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                        <ScrollArea className="h-96">
-                            <div className="space-y-2">
-                                {allClients.map(c => (
-                                    <Button key={c.id} variant="outline" className="w-full justify-start" onClick={() => setClient(c)}>
-                                        {c.name}
-                                    </Button>
-                                ))}
-                            </div>
-                        </ScrollArea>
-                    </CardContent>
-                </Card>
-            </main>
-        </div>
-    );
-  }
-
-  if (!client) {
-     return (
-      <div className="flex items-center justify-center min-h-screen bg-background">
-        <Card className="p-4">
-          <CardHeader>
-            <CardTitle>Erreur</CardTitle>
-            <CardDescription>Aucun client n'est associé à ce compte.</CardDescription>
-          </CardHeader>
-          <CardFooter>
-            <Button onClick={handleLogout}>Se déconnecter</Button>
-          </CardFooter>
-        </Card>
-      </div>
-    );
-  }
-
+const ProductCard = memo(function ProductCard({ product, quantity, usual }: { product: ProProduct; quantity: number; usual: boolean }) {
+  const { setQuantity } = usePro();
   return (
-    <div className="min-h-screen bg-gray-50">
-       <header className="sticky top-0 bg-white shadow-sm z-10">
-            <div className="container mx-auto px-4 sm:px-6 lg:px-8">
-                <div className="flex justify-between items-center h-16">
-                    <h1 className="text-xl sm:text-2xl font-bold font-headline text-foreground">
-                        Portail Pro: <span className="text-primary">{client.name}</span>
-                        {userRole === 'Patron' && <Button variant="link" onClick={() => setClient(null)}>(Changer)</Button>}
-                    </h1>
-                     <div className="flex items-center gap-4">
-                        <Button variant="outline" asChild>
-                            <Link href="/pro/orders">
-                                <History className="mr-2 h-4 w-4" />
-                                Mes commandes
-                            </Link>
-                        </Button>
-                        <CartPopover cart={cart} totals={totals} onQuantityChange={handleQuantityChange} onPlaceOrder={handlePlaceOrder} />
-                        <Button onClick={handleLogout} variant="outline" size="icon"><LogOut className="h-4 w-4"/></Button>
-                    </div>
-                </div>
-            </div>
-        </header>
-        
-        <main className="container mx-auto p-4 sm:p-6 lg:p-8">
-            <div className="relative mb-6">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-muted-foreground" />
-                <Input 
-                    placeholder="Rechercher un produit..."
-                    value={searchTerm}
-                    onChange={e => setSearchTerm(e.target.value)}
-                    className="pl-10 bg-white"
-                />
-            </div>
-            
-            <ScrollArea className="h-[calc(100vh-220px)]">
-                {searchTerm ? (
-                     <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-6 pr-4">
-                        {filteredProducts.map(product => {
-                            const cartItem = cart.find(item => item.product.id === product.id);
-                            const customPrice = client?.customPrices?.[product.id];
-                            return <ProductCard key={product.id} product={product} cartItem={cartItem} onQuantityChange={handleQuantityChange} customPrice={customPrice} />
-                        })}
-                    </div>
-                ) : (
-                    <div className="space-y-8 pr-4">
-                        {mainCategories.map(mainCat => {
-                            const subCategories = getSubCategories(mainCat.id);
-                            const hasVisibleProducts = subCategories.some(subCat => getProductsForSubCategory(subCat.name).length > 0);
-                            if (!hasVisibleProducts) return null;
-                            
-                            return (
-                                <Collapsible key={mainCat.id} defaultOpen={true}>
-                                    <CollapsibleTrigger className="w-full">
-                                        <div className="flex items-center justify-between pb-4 border-b">
-                                            <h2 className="text-2xl font-bold">{mainCat.name}</h2>
-                                            <ChevronDown className="h-6 w-6 transition-transform duration-200 group-data-[state=open]:rotate-180" />
-                                        </div>
-                                    </CollapsibleTrigger>
-                                    <CollapsibleContent className="pt-6 space-y-8">
-                                        {subCategories.map(subCat => {
-                                            const productsInSubCat = getProductsForSubCategory(subCat.name);
-                                            if (productsInSubCat.length === 0) return null;
-                                            return (
-                                                <Collapsible key={subCat.id} defaultOpen={true}>
-                                                     <CollapsibleTrigger className="w-full">
-                                                        <div className="flex items-center justify-between pb-2 border-b">
-                                                            <h3 className="text-xl font-semibold text-muted-foreground">{subCat.name}</h3>
-                                                            <ChevronDown className="h-5 w-5 transition-transform duration-200 group-data-[state=open]:rotate-180" />
-                                                        </div>
-                                                    </CollapsibleTrigger>
-                                                    <CollapsibleContent className="pt-4">
-                                                        <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-6">
-                                                            {productsInSubCat.map(product => {
-                                                                const cartItem = cart.find(item => item.product.id === product.id);
-                                                                const customPrice = client?.customPrices?.[product.id];
-                                                                return <ProductCard key={product.id} product={product} cartItem={cartItem} onQuantityChange={handleQuantityChange} customPrice={customPrice} />
-                                                            })}
-                                                        </div>
-                                                    </CollapsibleContent>
-                                                </Collapsible>
-                                            )
-                                        })}
-                                    </CollapsibleContent>
-                                </Collapsible>
-                            )
-                        })}
-                    </div>
-                )}
-            </ScrollArea>
-        </main>
+    <article className={cn("group flex flex-col overflow-hidden rounded-2xl border bg-card transition-shadow hover:shadow-md", quantity > 0 && "border-primary/50 ring-1 ring-primary/30")}>
+      <div className="relative aspect-square bg-white">
+        <Image
+          src={product.image}
+          alt=""
+          fill
+          sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 20vw"
+          className="object-contain p-3 transition-transform duration-300 group-hover:scale-[1.03]"
+        />
+        <div className="absolute left-2 top-2 flex flex-col items-start gap-1">
+          {usual && (
+            <span className="flex items-center gap-1 rounded-full bg-highlight/90 px-2 py-0.5 text-[11px] font-semibold text-highlight-foreground">
+              <Star className="h-3 w-3" aria-hidden />Habituel
+            </span>
+          )}
+          {!product.available && <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">Sur commande</span>}
+        </div>
+        {quantity > 0 && (
+          <span className="absolute right-2 top-2 flex h-7 min-w-7 items-center justify-center rounded-full bg-primary px-2 text-sm font-bold tabular-nums text-primary-foreground shadow">
+            {quantity}
+          </span>
+        )}
+      </div>
+      <div className="flex flex-1 flex-col gap-1 p-3 pb-2">
+        <h3 className="line-clamp-2 min-h-[2.5rem] text-sm font-semibold leading-tight">{product.name}</h3>
+        <p className="text-xs text-muted-foreground">{packLabel(product)}</p>
+        <div className="mt-auto pt-1">
+          {product.salePrice ? (
+            <>
+              <p className="text-lg font-bold tabular-nums text-primary">
+                {formatEuro(product.salePrice)}
+                <span className="ml-1 text-xs font-normal text-muted-foreground">TTC{product.isPricePerKg ? " / kg" : ""}</span>
+              </p>
+              {product.isPack && !product.isPricePerKg && product.packQuantity ? (
+                <p className="text-[11px] text-muted-foreground">soit {formatEuro(product.unitPrice)} l&apos;unité</p>
+              ) : null}
+            </>
+          ) : (
+            <p className="text-sm font-semibold text-muted-foreground">Prix sur devis</p>
+          )}
+        </div>
+      </div>
+      <div className="p-3 pt-1">
+        {quantity > 0 ? (
+          <div className="flex items-center gap-1">
+            <Button size="icon" variant="outline" className="h-10 w-10 shrink-0" onClick={() => setQuantity(product.id, quantity - 1)} aria-label={`Retirer un ${product.name}`}>
+              <Minus className="h-4 w-4" />
+            </Button>
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={0}
+              value={quantity}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setQuantity(product.id, Math.max(0, parseInt(e.target.value) || 0))}
+              className="h-10 min-w-0 flex-1 px-1 text-center font-semibold tabular-nums"
+              aria-label={`Quantité de ${product.name}`}
+            />
+            <Button size="icon" variant="outline" className="h-10 w-10 shrink-0" onClick={() => setQuantity(product.id, quantity + 1)} aria-label={`Ajouter un ${product.name}`}>
+              <Plus className="h-4 w-4" />
+            </Button>
+          </div>
+        ) : (
+          <Button className="h-10 w-full" onClick={() => setQuantity(product.id, 1)}>
+            <Plus className="mr-1.5 h-4 w-4" />Ajouter
+          </Button>
+        )}
+      </div>
+    </article>
+  );
+});
+
+function SkeletonGrid() {
+  return (
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5" aria-hidden>
+      {Array.from({ length: 10 }).map((_, i) => (
+        <div key={i} className="overflow-hidden rounded-2xl border bg-card">
+          <div className="aspect-square animate-pulse bg-muted" />
+          <div className="space-y-2 p-3">
+            <div className="h-4 w-4/5 animate-pulse rounded bg-muted" />
+            <div className="h-3 w-1/2 animate-pulse rounded bg-muted" />
+            <div className="h-6 w-2/5 animate-pulse rounded bg-muted" />
+            <div className="h-10 animate-pulse rounded-lg bg-muted" />
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
+
+export default function ProCatalogPage() {
+  const router = useRouter();
+  const { info, products, categories, catalogLoading, cart, usualIds, lastOrder, addLines } = usePro();
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<string | null>(null); // null = tout, "usual" = habituels, sinon id de catégorie
+  const [sort, setSort] = useState<Sort>("name");
+  const [limit, setLimit] = useState(PAGE);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const deferredSearch = useDeferredValue(search);
+
+  const quantities = useMemo(() => new Map(cart.map((l) => [l.productId, l.quantity])), [cart]);
+  const usualSet = useMemo(() => new Set(usualIds), [usualIds]);
+
+  // Noms normalisés et tri alphabétique calculés une seule fois.
+  const index = useMemo(
+    () => products.map((p) => ({ p, name: normalizeString(p.name) })).sort((a, b) => a.name.localeCompare(b.name)),
+    [products],
+  );
+  const categoryCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of products) if (p.categoryId) counts.set(p.categoryId, (counts.get(p.categoryId) ?? 0) + 1);
+    return counts;
+  }, [products]);
+  const mainCategories = useMemo(
+    () => categories.filter((c) => !c.parentId && categoryCounts.has(c.id)).sort((a, b) => a.name.localeCompare(b.name)),
+    [categories, categoryCounts],
+  );
+
+  const visible = useMemo(() => {
+    const tokens = normalizeString(deferredSearch.trim()).split(/\s+/).filter(Boolean);
+    let list = index
+      .filter(({ p, name }) => {
+        if (filter === "usual" && !usualSet.has(p.id)) return false;
+        if (filter && filter !== "usual" && p.categoryId !== filter) return false;
+        return tokens.every((t) => name.includes(t));
+      })
+      .map(({ p }) => p);
+    if (filter === "usual" && sort === "name") list = usualIds.map((id) => list.find((p) => p.id === id)).filter((p): p is ProProduct => !!p);
+    if (sort === "price-asc") list = [...list].sort((a, b) => (a.salePrice || Infinity) - (b.salePrice || Infinity));
+    if (sort === "price-desc") list = [...list].sort((a, b) => b.salePrice - a.salePrice);
+    return list;
+  }, [index, deferredSearch, filter, sort, usualSet, usualIds]);
+
+  useEffect(() => setLimit(PAGE), [deferredSearch, filter, sort]);
+
+  // Chargement progressif : la suite s'affiche à l'approche du bas de la liste.
+  useEffect(() => {
+    const node = sentinel.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setLimit((n) => n + PAGE);
+    }, { rootMargin: "600px" });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visible.length, limit]);
+
+  const reorderLast = () => {
+    if (!lastOrder) return;
+    const added = addLines(lastOrder.items.map((i) => ({ productId: i.productId, quantity: i.originalQuantity })));
+    void runAction(async () => {
+      if (!added) throw new Error("Ces produits ne sont plus disponibles dans votre catalogue.");
+      return true;
+    }, { success: `${added} produit(s) ajouté(s) au panier.` }).then((ok) => ok && router.push("/pro/cart"));
+  };
+
+  const chips: { id: string | null; label: string; count?: number; icon?: typeof Star }[] = [
+    { id: null, label: "Tout", count: products.length },
+    ...(usualIds.length ? [{ id: "usual", label: "Mes habituels", count: usualIds.length, icon: Star }] : []),
+    ...mainCategories.map((c) => ({ id: c.id, label: c.name, count: categoryCounts.get(c.id) })),
+  ];
+
+  return (
+    <div className="space-y-4">
+      <section className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold sm:text-3xl">Bonjour{info?.client.name ? `, ${info.client.name}` : ""}</h1>
+          <p className="text-sm text-muted-foreground">
+            {catalogLoading ? "Chargement du catalogue…" : `${products.length} produits à vos conditions, prix TTC.`}
+          </p>
+        </div>
+        {lastOrder && (
+          <Button variant="outline" onClick={reorderLast} className="h-10">
+            <RotateCcw className="mr-2 h-4 w-4" />Recommander ma dernière commande
+          </Button>
+        )}
+      </section>
+
+      <div className="sticky top-16 z-20 -mx-3 space-y-2 border-b bg-background/95 px-3 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:-mx-6 sm:px-6">
+        <div className="flex gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              placeholder="Rechercher un produit…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="h-11 bg-card pl-10 pr-10 text-base [&::-webkit-search-cancel-button]:hidden"
+            />
+            {search && (
+              <Button variant="ghost" size="icon" className="absolute right-0.5 top-1/2 h-10 w-10 -translate-y-1/2" onClick={() => setSearch("")} aria-label="Effacer">
+                <X className="h-4 w-4" />
+              </Button>
+            )}
+          </div>
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value as Sort)}
+            aria-label="Trier"
+            className="h-11 w-[7.5rem] shrink-0 rounded-lg border border-input bg-card px-3 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:w-44"
+          >
+            <option value="name">Nom</option>
+            <option value="price-asc">Prix croissant</option>
+            <option value="price-desc">Prix décroissant</option>
+          </select>
+        </div>
+        <div className="no-scrollbar -mx-3 flex gap-2 overflow-x-auto px-3 sm:-mx-6 sm:px-6" role="group" aria-label="Rayons">
+          {chips.map(({ id, label, count, icon: Icon }) => {
+            const active = filter === id;
+            return (
+              <button
+                key={id ?? "all"}
+                type="button"
+                onClick={() => setFilter(id)}
+                aria-pressed={active}
+                className={cn(
+                  "flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-sm font-medium transition-colors active:scale-[0.97]",
+                  active ? "border-primary bg-primary text-primary-foreground" : "bg-card text-foreground hover:border-primary/40",
+                )}
+              >
+                {Icon && <Icon className="h-3.5 w-3.5" aria-hidden />}
+                {label}
+                {count !== undefined && <span className={cn("text-xs tabular-nums", active ? "opacity-80" : "text-muted-foreground")}>{count}</span>}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {catalogLoading ? (
+        <SkeletonGrid />
+      ) : visible.length === 0 ? (
+        <div className="py-20 text-center">
+          <p className="font-medium">Aucun produit ne correspond.</p>
+          <p className="text-sm text-muted-foreground">Essayez un autre mot ou un autre rayon.</p>
+        </div>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+            {visible.slice(0, limit).map((p) => (
+              <ProductCard key={p.id} product={p} quantity={quantities.get(p.id) ?? 0} usual={usualSet.has(p.id)} />
+            ))}
+          </div>
+          {visible.length > limit && (
+            <div ref={sentinel} className="flex justify-center py-4">
+              <Button variant="ghost" onClick={() => setLimit((n) => n + PAGE)}>Afficher la suite ({visible.length - limit})</Button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
