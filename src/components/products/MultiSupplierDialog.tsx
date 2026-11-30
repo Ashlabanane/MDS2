@@ -43,17 +43,20 @@ export default function MultiSupplierDialog({
   onSave,
 }: MultiSupplierDialogProps) {
   const [primarySupplierId, setPrimarySupplierId] = useState(product.supplierId);
-  const [primaryPurchasePrice, setPrimaryPurchasePrice] = useState(product.purchasePrice);
+  const [primaryPurchasePrice, setPrimaryPurchasePrice] = useState<number | string | undefined>(product.purchasePrice);
   const [secondarySuppliers, setSecondarySuppliers] = useState<SecondarySupplier[]>(product.secondarySuppliers || []);
 
   const [newSupplierId, setNewSupplierId] = useState('');
   const [newPurchasePrice, setNewPurchasePrice] = useState<string | number>('');
 
+  // Réinitialise à l'ouverture seulement (l'objet produit est recréé à chaque rendu du parent).
   useEffect(() => {
+    if (!isOpen) return;
     setPrimarySupplierId(product.supplierId);
     setPrimaryPurchasePrice(product.purchasePrice);
     setSecondarySuppliers(product.secondarySuppliers || []);
-  }, [product]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const handleAddSecondary = () => {
     if (newSupplierId && newPurchasePrice) {

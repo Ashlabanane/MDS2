@@ -2,8 +2,11 @@
 
 "use client";
 
-import React, { useState, useMemo } from "react";
-import type { Order, OrderStatus, Product, Location, Supplier, Client, OrderItem, Category, Rayon } from "@/lib/types";
+import React, { useEffect, useState } from "react";
+import type { Order, OrderStatus, Product, Client, OrderItem, AppSettings } from "@/lib/types";
+import { runAction } from "@/lib/action";
+import { format } from "date-fns";
+import { fr } from "date-fns/locale";
 import { useAuth } from "@/hooks/useAuth";
 import {
   Card,
@@ -15,7 +18,7 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Check, Truck, X, Eye, Pencil, Undo, Trash2, StickyNote, Save, Download, FileSignature, Calculator, MoreVertical, AlertTriangle, Send } from "lucide-react";
+import { Check,  X, Eye, Pencil, Undo, Trash2, StickyNote, Save, Download, FileSignature,  MoreVertical, AlertTriangle } from "lucide-react";
 import OrderDetailsDialog from "./OrderDetailsDialog";
 import {
   AlertDialog,
@@ -31,15 +34,14 @@ import {
 import { Textarea } from "../ui/textarea";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { Label } from "../ui/label";
-import { jsPDF } from 'jspdf';
-import 'jspdf-autotable';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "../ui/dialog";
 import { RadioGroup, RadioGroupItem } from "../ui/radio-group";
 import { Input } from "../ui/input";
 import { Checkbox } from "../ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import Image from "next/image";
-import { calculateMargin, getPriceHT, cn } from "@/lib/utils";
+import { cn } from "@/lib/utils";
+import { clientUnitPrice } from "@/lib/pricing";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../ui/dropdown-menu";
 import Link from "next/link";
 
@@ -47,27 +49,16 @@ import Link from "next/link";
 type OrderCardProps = {
   order: Order;
   products: Product[];
-  categories: Category[];
-  locations: Location[];
-  suppliers: Supplier[];
-  rayons: Rayon[];
   clients: Client[];
+  settings: AppSettings;
   onStatusChange: (orderId: string, status: OrderStatus) => void;
   onEditOrder: (order: Order) => void;
-  onUpdateOrderDetails: (order: Order, items: typeof order.items) => void;
-  onUpdateOrderItems: (orderId: string, items: OrderItem[]) => void;
-  onUpdateProductDetails: (productId: string, updates: Partial<Product>) => void;
   onUpdateOrderNote: (orderId: string, newNote: string) => void;
   onUpdateOrderName: (orderId: string, newName: string) => void;
   onAcknowledgePartial: (orderId: string) => void;
-  onDeleteRefusedOrder: (orderId: string) => void;
+  onDeleteOrder: (orderId: string) => void;
   onAddClient: (client: Omit<Client, 'id' | 'customPrices'>) => void;
-  onUpdateProductMargin: (productId: string, newMargin: number) => void;
-  onUpdateProduct: (product: Product, newImage?: string) => void;
-  onDeleteProduct: (productId: string) => void;
   onSaveClientCustomPrices: (clientId: string, customPrices: { [productId: string]: number }) => void;
-  onReportItem: (currentOrder: Order, itemToReport: OrderItem) => void;
-  onDemandProduct: (product: Product, quantity: number) => void;
 };
 
 const statusColors: { [key in OrderStatus]: "default" | "secondary" | "destructive" | "outline" } = {
@@ -93,30 +84,19 @@ const CLIENT_TYPE_OPTIONS: { value: 'none' | 'new' | 'existing'; label: string }
 ];
 
 
-function OrderCardComponent({ 
+function OrderCardComponent({
     order,
-    products, 
-    categories,
-    locations,
-    suppliers,
-    rayons,
+    products,
     clients,
-    onStatusChange, 
-    onEditOrder, 
-    onUpdateOrderDetails,
-    onUpdateOrderItems,
-    onUpdateProductDetails,
+    settings,
+    onStatusChange,
+    onEditOrder,
     onUpdateOrderNote,
     onUpdateOrderName,
     onAcknowledgePartial,
-    onDeleteRefusedOrder,
+    onDeleteOrder,
     onAddClient,
-    onUpdateProductMargin,
-    onUpdateProduct,
-    onDeleteProduct,
     onSaveClientCustomPrices,
-    onReportItem,
-    onDemandProduct,
 }: OrderCardProps) {
   const { userRole } = useAuth();
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
@@ -136,6 +116,10 @@ function OrderCardComponent({
   const [isEditingPdfItems, setIsEditingPdfItems] = useState(false);
   const [pdfItems, setPdfItems] = useState<OrderItem[]>([]);
   const [clientIdForPdf, setClientIdForPdf] = useState<string | null>(null);
+
+  // Garde les champs à jour quand la commande change côté serveur.
+  useEffect(() => setNoteText(order.note || ''), [order.note]);
+  useEffect(() => setNameText(order.name || ''), [order.name]);
 
 
   const handleNoteSave = () => {
@@ -182,12 +166,12 @@ function OrderCardComponent({
     
     const itemsWithPrice = order.items.map(item => {
         const product = products.find(p => p.id === item.productId);
-        // Use client custom price if available, otherwise default product price
+        // Prix client personnalisé (enregistré au pack) ramené à l'unité, sinon prix de la commande.
         const customPrice = client?.customPrices?.[item.productId];
         
         return {
             ...item,
-            sellingPrice: customPrice !== undefined ? customPrice : (item.sellingPrice || product?.sellingPrice || 0),
+            sellingPrice: customPrice !== undefined && product ? clientUnitPrice(product, client) : (item.sellingPrice || product?.sellingPrice || 0),
             tva: item.tva || product?.tva,
         };
     });
@@ -198,206 +182,28 @@ function OrderCardComponent({
 
 
   const generatePdf = async () => {
-    const doc = new jsPDF();
-    const margin = 10;
-    const pageWidth = doc.internal.pageSize.getWidth();
-    let y = 15;
-
-    // --- Company Info ---
-    doc.setDrawColor(180);
-    doc.roundedRect(margin, y, (pageWidth / 2) - margin - 5, 40, 3, 3, 'S');
-    doc.setFontSize(12);
-    doc.setFont('helvetica', 'bold');
-    doc.text("Le Monde des Saveurs".toUpperCase(), margin + 5, y + 8);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    doc.text("SAS LANA".toUpperCase(), margin + 5, y + 15);
-    doc.text("190 Rue Aristide Briand".toUpperCase(), margin + 5, y + 20);
-    doc.text("76600 Le Havre".toUpperCase(), margin + 5, y + 25);
-    doc.text("RCS Le Havre : B 849 124 391".toUpperCase(), margin + 5, y + 30);
-    
-
-    // --- Client Info ---
-    let finalClient: (Client & {id: string}) | (Omit<Client, 'id' | 'customPrices'>) | null = null;
-    
-    if (pdfType === 'livraison') {
-        const clientForPdf = clientIdForPdf ? clients.find(c => c.id === clientIdForPdf) : null;
-        if (clientForPdf) {
-            finalClient = clientForPdf;
-        } else if (clientType === 'new' && newClient.name) {
-            finalClient = newClient;
-             if (saveNewClient) {
-                // We'll add the client and get an ID, but can't do it here directly
-            }
-        }
-
-        if(finalClient) {
-            const clientX = (pageWidth / 2) + 5;
-            doc.roundedRect(clientX, 15, (pageWidth / 2) - margin - 5, 40, 3, 3, 'S');
-            doc.setFontSize(12);
-            doc.setFont('helvetica', 'bold');
-            doc.text(finalClient.name.toUpperCase(), clientX + 5, 23);
-            doc.setFont('helvetica', 'normal');
-            doc.setFontSize(10);
-            doc.text(finalClient.address.toUpperCase(), clientX + 5, 30);
-            doc.text(`${finalClient.postalCode} ${finalClient.city.toUpperCase()}`, clientX + 5, 35);
-            doc.text(finalClient.phone, clientX + 5, 40);
-        }
-    }
-    
-    y += 60; // Add more space
-
-
-    // --- Document Title ---
-    doc.setFontSize(18);
-    doc.setFont('helvetica', 'bold');
-    const title = pdfType === 'livraison' ? 'Bon de Livraison' : 'Bon de Commande';
-    doc.text(`${title} #${order.id.slice(0, 5)}`.toUpperCase(), margin, y);
-    y += 10;
-    doc.setFontSize(10);
-    doc.setFont('helvetica', 'normal');
-    doc.text(`Date: ${new Date(order.date).toLocaleDateString()}`, margin, y);
-    y+= 15;
-
-    const itemsToPrint = pdfItems.filter(item => {
-      if (pdfType === 'livraison') {
-        const deliveredQty = item.deliveredQuantity ?? item.originalQuantity;
-        return deliveredQty > 0;
-      }
+    const existingClient = clientIdForPdf ? clients.find(c => c.id === clientIdForPdf) : null;
+    const client = existingClient ?? (pdfType === 'livraison' && clientType === 'new' && newClient.name ? newClient : null);
+    const ok = await runAction(async () => {
+      const { downloadOrderPdf } = await import('@/lib/pdf/orders');
+      await downloadOrderPdf({ order, items: pdfItems, products, company: settings.company, client, kind: pdfType === 'livraison' ? 'livraison' : 'commande' });
       return true;
-    });
+    }, { error: 'Génération du PDF impossible' });
+    if (!ok) return;
 
-    const tableHead = ['Produit'.toUpperCase(), 'Quantité'.toUpperCase(), 'Prix U. HT'.toUpperCase(), 'TVA', 'Total HT'.toUpperCase()];
-    const tableBody = itemsToPrint.map(item => {
-        const product = products.find(p => p.id === item.productId);
-        const price = item.sellingPrice || 0;
-        const tvaRate = item.tva || product?.tva || '0';
-        const priceHT = getPriceHT(price, tvaRate);
-        
-        const deliveredQty = item.deliveredQuantity ?? item.originalQuantity;
-        let effectiveQuantity = pdfType === 'livraison' ? deliveredQty : item.originalQuantity;
-
-        if (product?.isPack && !item.orderAsUnits) {
-            effectiveQuantity = effectiveQuantity * (product.packQuantity || 1);
-        }
-
-        const totalHT = priceHT * effectiveQuantity;
-
-        const productInfo = product?.isPack && !item.orderAsUnits 
-            ? `${pdfType === 'livraison' ? deliveredQty : item.originalQuantity} pack(s) de ${product.packQuantity}`
-            : `${pdfType === 'livraison' ? deliveredQty : item.originalQuantity} unité(s)`;
-
-        return [
-            item.productName.toUpperCase(),
-            productInfo.toUpperCase(),
-            `${priceHT.toFixed(3)} €`,
-            `${tvaRate || '0'}%`,
-            `${totalHT.toFixed(3)} €`
-        ];
-    });
-
-    (doc as any).autoTable({
-        startY: y,
-        head: [tableHead],
-        body: tableBody,
-        theme: 'grid',
-        headStyles: { fillColor: [34, 197, 94] },
-    });
-
-    y = (doc as any).lastAutoTable.finalY + 10;
-
-    // --- Totals ---
-    let totalHT = 0;
-    let totalTTC = 0;
-    let totalWeight = 0;
-    const taxes: {[key: string]: number} = {};
-
-    itemsToPrint.forEach(item => {
-        const product = products.find(p => p.id === item.productId);
-        const price = item.sellingPrice || 0;
-        const tvaRate = item.tva || product?.tva || '0';
-        
-        const deliveredQty = item.deliveredQuantity ?? item.originalQuantity;
-        let effectiveQuantity = pdfType === 'livraison' ? deliveredQty : item.originalQuantity;
-
-        if (product?.isPack && !item.orderAsUnits) {
-            effectiveQuantity = effectiveQuantity * (product.packQuantity || 1);
-        }
-
-        const priceHT = getPriceHT(price, tvaRate);
-        const itemTotalHT = priceHT * effectiveQuantity;
-        const itemTotalTTC = price * effectiveQuantity;
-
-        totalHT += itemTotalHT;
-        totalTTC += itemTotalTTC;
-        
-        const tvaKey = tvaRate || '0';
-        if (!taxes[tvaKey]) {
-            taxes[tvaKey] = 0;
-        }
-        taxes[tvaKey] += itemTotalTTC - itemTotalHT;
-        
-        if (product?.weight) {
-          const itemWeight = product.isPack && !item.orderAsUnits
-              ? (product.weight * (product.packQuantity || 1)) * (pdfType === 'livraison' ? deliveredQty : item.originalQuantity)
-              : product.weight * (pdfType === 'livraison' ? deliveredQty : item.originalQuantity);
-          totalWeight += itemWeight;
-        }
-    });
-
-    if (y > 240) { doc.addPage(); y = margin; }
-    
-    doc.setFontSize(10);
-    doc.text(`Poids brute: ${(totalWeight / 1000).toFixed(2)} kg`, margin, y);
-    doc.text(`Total HT: ${totalHT.toFixed(2)} €`, pageWidth - margin, y, { align: 'right' });
-    y += 7;
-    
-    Object.entries(taxes).forEach(([rate, amount]) => {
-         if (amount > 0) {
-             doc.text(`Dont TVA ${rate}%: ${amount.toFixed(2)} €`, pageWidth - margin, y, { align: 'right' });
-             y += 5;
-         }
-    });
-
-    doc.setFontSize(12);
-    doc.setFont('helvetica', 'bold');
-    doc.text(`Total TTC: ${totalTTC.toFixed(2)} €`, pageWidth - margin, y, { align: 'right' });
-    y += 10;
-
-    if (order.note) {
-      if (y > 250) { doc.addPage(); y = margin; }
-      doc.setFontSize(12);
-      doc.setFont('helvetica', 'bold');
-      doc.text("Note:", margin, y);
-      y += 5;
-      doc.setFontSize(10);
-      doc.setFont('helvetica', 'normal');
-      const noteLines = doc.splitTextToSize(order.note, pageWidth - margin * 2);
-      doc.text(noteLines, margin, y);
-    }
-    
-    doc.save(`${title.replace(' ', '_')}_${order.id.slice(0, 5)}.pdf`);
-
-    // --- Save custom prices ---
+    // Mémorise les prix appliqués pour ce client (prix du pack pour les produits en pack).
     if (clientIdForPdf) {
-      const customPricesToSave: { [productId: string]: number } = {};
-      pdfItems.forEach(item => {
-        if (item.sellingPrice !== undefined) {
-          customPricesToSave[item.productId] = item.sellingPrice;
-        }
-      });
-
-      if (Object.keys(customPricesToSave).length > 0) {
-        onSaveClientCustomPrices(clientIdForPdf, customPricesToSave);
+      const prices: { [productId: string]: number } = {};
+      for (const item of pdfItems) {
+        if (item.sellingPrice === undefined) continue;
+        const product = products.find(p => p.id === item.productId);
+        prices[item.productId] = product?.isPack && product.packQuantity && !product.isPricePerKg ? item.sellingPrice * product.packQuantity : item.sellingPrice;
       }
+      if (Object.keys(prices).length > 0) onSaveClientCustomPrices(clientIdForPdf, prices);
     }
-
-
+    const shouldSaveClient = pdfType === 'livraison' && clientType === 'new' && saveNewClient;
     resetPdfGenerator();
-
-    if (pdfType === 'livraison' && clientType === 'new' && saveNewClient) {
-        onAddClient(newClient);
-    }
+    if (shouldSaveClient) onAddClient(newClient);
   };
 
 
@@ -415,29 +221,57 @@ function OrderCardComponent({
     return statusBgColors[order.status];
   }
   
-  const isCaucriOrder = order.requester === 'Caucri' || !!order.name?.startsWith('Caucri -');
+  const isCaucriOrder = order.requesterRole === 'Caucri' || order.requester === 'Caucri' || !!order.name?.startsWith('Caucri -');
   const canEdit = userRole === 'Patron' || userRole === 'Magasin' || (userRole === 'Caucri' && isCaucriOrder);
   const canValidate = userRole === 'Patron' || userRole === 'Magasin';
 
 
   return (
     <>
-      <Card>
-        <CardHeader>
-          <div className="flex justify-between items-start">
-            <div>
-              <div className="flex items-center gap-2">
-                  <CardTitle>{order.name?.toUpperCase() || `Commande #${order.id.slice(0, 5)}`}</CardTitle>
-              </div>
-              <CardDescription>
-                Demandé par {order.requester} le {new Date(order.date).toLocaleDateString()}
-              </CardDescription>
+      <Card className="flex flex-col">
+        <CardHeader className="space-y-1 p-4 pb-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <CardTitle className="break-words text-lg leading-tight">{order.name?.toUpperCase() || `Commande n°${order.number ?? order.id.slice(0, 5)}`}</CardTitle>
+              {order.archivedAt && <Badge variant="outline">Archivée</Badge>}
             </div>
-             <div className="flex items-center gap-2">
+            <Badge variant={getBadgeVariant()} className="shrink-0">
+              <span className={`mr-2 h-2 w-2 rounded-full ${getBadgeBgColor()}`}></span>
+              {order.status}
+            </Badge>
+          </div>
+          <CardDescription>
+            {order.requester} · {new Date(order.date).toLocaleDateString('fr-FR')} · {order.items.length} ligne{order.items.length > 1 ? 's' : ''}
+            {order.requestedDeliveryDate && (
+              <span className="block font-medium text-foreground">
+                Livraison souhaitée : {format(new Date(order.requestedDeliveryDate), 'EEEE d MMMM', { locale: fr })}
+              </span>
+            )}
+          </CardDescription>
+          {order.note && <p className="line-clamp-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">{order.note}</p>}
+        </CardHeader>
+        <CardContent className="flex-1 px-4 pb-3">
+          <ul className="space-y-0.5 text-sm text-muted-foreground">
+            {order.items.slice(0, 3).map((item, index) => {
+               const product = products.find(p => p.id === item.productId);
+               const isPack = product?.isPack;
+               const orderedAsUnits = item.orderAsUnits;
+               return(
+                <li key={`${item.productId}-${index}`} className="flex justify-between gap-3">
+                  <span className="truncate">{item.productName.toUpperCase()}</span>
+                  <span className="shrink-0 font-medium tabular-nums text-foreground">× {item.originalQuantity}{isPack ? (orderedAsUnits ? ' u.' : ` pack${item.originalQuantity > 1 ? 's' : ''}`) : ''}</span>
+                </li>
+              )
+            })}
+            {order.items.length > 3 && <li className="text-xs">+ {order.items.length - 3} autre{order.items.length - 3 > 1 ? 's' : ''}</li>}
+          </ul>
+        </CardContent>
+        <CardFooter className="flex flex-wrap items-center justify-end gap-1 border-t p-2 pl-3">
+          <div className="mr-auto flex items-center">
                 {(canEdit) && (
                     <Popover open={isNamePopoverOpen} onOpenChange={setIsNamePopoverOpen}>
                         <PopoverTrigger asChild>
-                            <Button variant="outline" size="icon">
+                            <Button variant="ghost" size="icon" className="h-10 w-10" aria-label="Renommer la commande">
                                 <FileSignature className={`h-4 w-4 ${order.name ? 'text-primary' : ''}`} />
                             </Button>
                         </PopoverTrigger>
@@ -461,7 +295,7 @@ function OrderCardComponent({
                 {(order.note || canEdit) && (
                     <Popover open={isNotePopoverOpen} onOpenChange={setIsNotePopoverOpen}>
                         <PopoverTrigger asChild>
-                            <Button variant="outline" size="icon">
+                            <Button variant="ghost" size="icon" className="h-10 w-10" aria-label="Note de commande">
                                 <StickyNote className={`h-4 w-4 ${order.note ? 'text-primary' : ''}`} />
                             </Button>
                         </PopoverTrigger>
@@ -477,39 +311,16 @@ function OrderCardComponent({
                                     <Label htmlFor="note">Note</Label>
                                     <Textarea id="note" value={noteText} onChange={(e) => setNoteText(e.target.value)} readOnly={!canEdit} />
                                 </div>
-                                {canEdit && <Button onClick={handleNameSave}><Save className="mr-2"/> Sauvegarder</Button>}
+                                {canEdit && <Button onClick={handleNoteSave}><Save className="mr-2"/> Sauvegarder</Button>}
                             </div>
                         </PopoverContent>
                     </Popover>
                 )}
-                <Badge variant={getBadgeVariant()}>
-                    <span className={`mr-2 h-2 w-2 rounded-full ${getBadgeBgColor()}`}></span>
-                    {order.status}
-                </Badge>
-            </div>
           </div>
-        </CardHeader>
-        <CardContent>
-          <h4 className="font-semibold mb-2">Produits:</h4>
-          <ul className="list-disc pl-5 text-sm text-muted-foreground">
-            {order.items.slice(0, 3).map((item, index) => {
-               const product = products.find(p => p.id === item.productId);
-               const isPack = product?.isPack;
-               const orderedAsUnits = item.orderAsUnits;
-               return(
-                <li key={`${item.productId}-${index}`}>
-                  {item.productName.toUpperCase()} - Quantité: {item.originalQuantity} {isPack && !orderedAsUnits ? `pack(s) de ${product.packQuantity}` : (isPack && orderedAsUnits ? 'unité(s)' : '')}
-                </li>
-              )
-            })}
-            {order.items.length > 3 && <li>... et {order.items.length - 3} autre(s)</li>}
-          </ul>
-        </CardContent>
-        <CardFooter className="flex justify-end gap-2 flex-wrap">
           {canEdit && (order.status === "Panier" || order.status === "En attente") && (
             <AlertDialog>
                 <AlertDialogTrigger asChild>
-                    <Button size="sm" variant="destructive"><Trash2 className="mr-2 h-4 w-4" /> Supprimer</Button>
+                    <Button variant="ghost" size="icon" className="h-10 w-10 text-muted-foreground hover:text-destructive" aria-label="Supprimer la commande"><Trash2 className="h-4 w-4" /></Button>
                 </AlertDialogTrigger>
                 <AlertDialogContent>
                     <AlertDialogHeader>
@@ -518,20 +329,20 @@ function OrderCardComponent({
                     </AlertDialogHeader>
                     <AlertDialogFooter>
                         <AlertDialogCancel>Annuler</AlertDialogCancel>
-                        <AlertDialogAction onClick={() => onDeleteRefusedOrder(order.id)}>Supprimer</AlertDialogAction>
+                        <AlertDialogAction onClick={() => onDeleteOrder(order.id)}>Supprimer</AlertDialogAction>
                     </AlertDialogFooter>
                 </AlertDialogContent>
             </AlertDialog>
           )}
 
           {(order.status === "Panier" || order.status === "En attente") && canEdit && (
-            <Button size="sm" onClick={() => onEditOrder(order)}>
+            <Button variant={order.status === "Panier" ? "default" : "outline"} className="h-10" onClick={() => onEditOrder(order)}>
               <Pencil className="mr-2 h-4 w-4" /> Modifier
             </Button>
           )}
           
           {order.status === "Validé" && (
-             <Button asChild variant="outline" size="sm">
+             <Button asChild className="h-10">
                 <Link href={`/orders/${order.id}/prepare`}>
                   <Eye className="mr-2 h-4 w-4" /> Préparer
                 </Link>
@@ -539,7 +350,7 @@ function OrderCardComponent({
           )}
 
           {order.status === "Livré" && (
-             <Button variant="outline" size="sm" onClick={() => setIsDetailsOpen(true)}>
+             <Button variant="outline" className="h-10" onClick={() => setIsDetailsOpen(true)}>
                 <Eye className="mr-2 h-4 w-4" /> Voir détails
             </Button>
           )}
@@ -547,7 +358,7 @@ function OrderCardComponent({
           {userRole === "Patron" && (order.status === "Validé" || order.status === "Livré" || order.status === "Refusé") && (
             <Dialog open={isPdfDialogOpen} onOpenChange={handlePdfDialogOpenChange}>
                 <DialogTrigger asChild>
-                    <Button variant="outline" size="sm"><Download className="mr-2 h-4 w-4"/> Exporter PDF</Button>
+                    <Button variant="ghost" className="h-10"><Download className="mr-2 h-4 w-4"/> PDF</Button>
                 </DialogTrigger>
                 <DialogContent>
                     {!pdfType ? (
@@ -632,7 +443,7 @@ function OrderCardComponent({
              <>
                 <AlertDialog>
                   <AlertDialogTrigger asChild>
-                    <Button size="sm">
+                    <Button className="h-10">
                       <Check className="mr-2 h-4 w-4" /> Valider
                     </Button>
                   </AlertDialogTrigger>
@@ -653,7 +464,7 @@ function OrderCardComponent({
                 {userRole === "Patron" && (
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
-                      <Button variant="ghost" size="icon">
+                      <Button variant="ghost" size="icon" className="h-10 w-10" aria-label="Autres actions">
                         <MoreVertical className="h-4 w-4" />
                       </Button>
                     </DropdownMenuTrigger>
@@ -705,7 +516,7 @@ function OrderCardComponent({
                 <>
                 <AlertDialog>
                     <AlertDialogTrigger asChild>
-                        <Button size="sm" variant="outline"><Undo className="mr-2 h-4 w-4" /> Récupérer</Button>
+                        <Button variant="outline" className="h-10"><Undo className="mr-2 h-4 w-4" /> Récupérer</Button>
                     </AlertDialogTrigger>
                     <AlertDialogContent>
                         <AlertDialogHeader>
@@ -720,7 +531,7 @@ function OrderCardComponent({
                 </AlertDialog>
                 <AlertDialog>
                     <AlertDialogTrigger asChild>
-                        <Button size="sm" variant="destructive"><Trash2 className="mr-2 h-4 w-4" /> Supprimer</Button>
+                        <Button variant="ghost" size="icon" className="h-10 w-10 text-muted-foreground hover:text-destructive" aria-label="Supprimer la commande"><Trash2 className="h-4 w-4" /></Button>
                     </AlertDialogTrigger>
                     <AlertDialogContent>
                         <AlertDialogHeader>
@@ -729,7 +540,7 @@ function OrderCardComponent({
                         </AlertDialogHeader>
                         <AlertDialogFooter>
                             <AlertDialogCancel>Annuler</AlertDialogCancel>
-                            <AlertDialogAction onClick={() => onDeleteRefusedOrder(order.id)}>Supprimer</AlertDialogAction>
+                            <AlertDialogAction onClick={() => onDeleteOrder(order.id)}>Supprimer</AlertDialogAction>
                         </AlertDialogFooter>
                     </AlertDialogContent>
                 </AlertDialog>
@@ -788,9 +599,6 @@ function OrderCardComponent({
                                 setPdfItems(pdfItems.map(i => i.productId === item.productId ? {...i, sellingPrice: newPrice} : i));
                             };
 
-                            const handleMarginCalculation = () => {
-                                const margin = calculateMargin(price, purchasePrice, tva);
-                            };
 
                             return (
                                 <div key={item.productId} className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 p-2 border rounded-md">
@@ -808,7 +616,7 @@ function OrderCardComponent({
                                                     <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                                                         <span>PA: {purchasePrice.toFixed(2)}€</span>
                                                         <span>TVA: {tva}%</span>
-                                                        <Button variant="ghost" size="icon" className="h-6 w-6" onClick={handleMarginCalculation}><Calculator className="h-4 w-4"/></Button>
+                                                        <span>Marge : {purchasePrice && price ? `${(((price / (1 + parseFloat(tva) / 100)) - purchasePrice) / (price / (1 + parseFloat(tva) / 100)) * 100).toFixed(1)} %` : '—'}</span>
                                                     </div>
                                                 )}
                                                 <div className="flex items-center gap-2">
@@ -871,24 +679,6 @@ export default OrderCard;
 
     
 
-
-
-
-
-
-
-
-
     
-
-
-
-
-
-
-
-
-
-
 
     

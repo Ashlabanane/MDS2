@@ -20,38 +20,7 @@ export function normalizeCode(value?: string): string {
     return value.replace(/\s+/g, "").toLowerCase();
 }
 
-// Coefficient pre-calculé pour optimiser le calcul HT.
-const HT_COEFFICIENT_5_5 = 1 / 1.055;
-const HT_COEFFICIENT_20 = 1 / 1.2;
-
-export function getPriceHT(priceTTC?: number, tva?: '5.5' | '20' | string): number {
-    if (priceTTC === undefined || priceTTC === null) return 0;
-    
-    if (tva === '5.5') {
-       return priceTTC * HT_COEFFICIENT_5_5;
-    }
-    if (tva === '20') {
-        return priceTTC * HT_COEFFICIENT_20;
-    }
-
-    const tvaRate = parseFloat(tva || '0');
-    if (isNaN(tvaRate) || tvaRate < 0) return priceTTC;
-    
-    return priceTTC / (1 + tvaRate / 100);
-}
-
-export function calculateMargin(sellingPriceTTC?: number, purchasePriceHT?: number, tva?: '5.5' | '20' | string): number {
-    if (sellingPriceTTC === undefined || purchasePriceHT === undefined || sellingPriceTTC === 0) {
-        return NaN;
-    }
-    
-    const sellingPriceHT = getPriceHT(sellingPriceTTC, tva);
-    if (sellingPriceHT === 0) {
-        return NaN;
-    }
-
-    return ((sellingPriceHT - purchasePriceHT) / sellingPriceHT) * 100;
-}
+export { getPriceHT, calculateMargin } from "./pricing";
 
 const MAX_PALLET_WEIGHT = 700000; // 700kg in grams
 
@@ -113,8 +82,8 @@ export function calculatePalletDistribution(orderItems: OrderItem[], products: P
             const remainingWeight = MAX_PALLET_WEIGHT - pallet.totalWeight;
 
             if (isCompatible && remainingVolume > 0 && remainingWeight > 0) {
-                let qtyThatCanFitByVolume = Math.floor(remainingVolume / item.unitVolume);
-                let qtyThatCanFitByWeight = item.unitWeight > 0 ? Math.floor(remainingWeight / item.unitWeight) : Infinity;
+                const qtyThatCanFitByVolume = Math.floor(remainingVolume / item.unitVolume);
+                const qtyThatCanFitByWeight = item.unitWeight > 0 ? Math.floor(remainingWeight / item.unitWeight) : Infinity;
                 
                 const qtyThatCanFit = Math.min(quantityToDistribute, qtyThatCanFitByVolume, qtyThatCanFitByWeight);
 
@@ -146,8 +115,8 @@ export function calculatePalletDistribution(orderItems: OrderItem[], products: P
             };
             pallets.push(newPallet);
 
-            let qtyForNewPalletByVolume = Math.floor(1.0 / item.unitVolume);
-            let qtyForNewPalletByWeight = item.unitWeight > 0 ? Math.floor(MAX_PALLET_WEIGHT / item.unitWeight) : Infinity;
+            const qtyForNewPalletByVolume = Math.floor(1.0 / item.unitVolume);
+            const qtyForNewPalletByWeight = item.unitWeight > 0 ? Math.floor(MAX_PALLET_WEIGHT / item.unitWeight) : Infinity;
             
             const qtyForNewPallet = Math.min(quantityToDistribute, qtyForNewPalletByVolume, qtyForNewPalletByWeight);
             

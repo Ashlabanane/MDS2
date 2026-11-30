@@ -1,301 +1,224 @@
-
-
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
-import { collection, onSnapshot, query, where, orderBy, getDocs } from "firebase/firestore";
-import { db } from "@/lib/firebase";
-import type { Order, Product, Client } from "@/lib/types";
-import { useAuth } from "@/hooks/useAuth";
-import { Loader2, ArrowLeft, History, Download } from "lucide-react";
+import { useMemo, useState } from "react";
 import Link from "next/link";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Badge } from "@/components/ui/badge";
+import { useRouter } from "next/navigation";
+import useSWR from "swr";
 import { format } from "date-fns";
-import { fr } from 'date-fns/locale';
-import jsPDF from "jspdf";
-import "jspdf-autotable";
-import { getPriceHT } from "@/lib/utils";
+import { fr } from "date-fns/locale";
+import { CalendarDays, Check, ChevronRight, Download, FileText, History, RotateCcw, Trash2 } from "lucide-react";
+import { usePro } from "@/components/pro/ProContext";
+import { api, fetcher } from "@/lib/api";
+import { runAction } from "@/lib/action";
+import { withDefaults } from "@/lib/defaults";
+import { computeTotals, formatEuro, lineTotalTTC } from "@/lib/pricing";
+import type { BillingDocument, Order } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
+const STEPS = ["Envoyée", "Validée", "Livrée"] as const;
+const stepIndex = (o: Order) => (o.status === "Livré" ? 2 : o.status === "Validé" ? 1 : o.status === "En attente" ? 0 : -1);
 
-const statusColors: { [key in Order['status']]: "default" | "secondary" | "destructive" | "outline" } = {
-  "Panier": "secondary",
-  "En attente": "default",
-  "Validé": "outline",
-  "Refusé": "destructive",
-  "Livré": "outline",
-};
-
-const statusBgColors: { [key in Order['status']]: string } = {
-  "Panier": "bg-gray-400",
-  "En attente": "bg-yellow-500",
-  "Validé": "bg-blue-500",
-  "Refusé": "bg-red-500",
-  "Livré": "bg-green-500",
-};
-
-const generateOrderPdf = (order: Order, products: Product[], client: Client | null) => {
-    const doc = new jsPDF();
-    const margin = 10;
-    const pageWidth = doc.internal.pageSize.getWidth();
-    let y = 15;
-
-    // --- Company Info ---
-    doc.roundedRect(margin, y, (pageWidth / 2) - margin - 5, 40, 3, 3, 'S');
-    doc.setFontSize(12);
-    doc.setFont('helvetica', 'bold');
-    doc.text("Le Monde des Saveurs", margin + 5, y + 8);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    doc.text("SAS LANA", margin + 5, y + 15);
-    doc.text("190 Rue Aristide Briand", margin + 5, y + 20);
-    doc.text("76600 Le Havre", margin + 5, y + 25);
-    doc.text("RCS Le Havre : B 849 124 391", margin + 5, y + 30);
-    
-    // --- Client Info ---
-    if (client) {
-        const clientX = (pageWidth / 2) + 5;
-        doc.roundedRect(clientX, 15, (pageWidth / 2) - margin - 5, 40, 3, 3, 'S');
-        doc.setFontSize(12);
-        doc.setFont('helvetica', 'bold');
-        doc.text(client.name, clientX + 5, 23);
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(10);
-        doc.text(client.address, clientX + 5, 30);
-        doc.text(`${client.postalCode} ${client.city}`, clientX + 5, 35);
-        doc.text(client.phone, clientX + 5, 40);
-    }
-    
-    y += 60;
-
-    // --- Document Title ---
-    doc.setFontSize(18);
-    doc.setFont('helvetica', 'bold');
-    doc.text(`Devis Commande #${order.id.slice(0, 5)}`, margin, y);
-    y += 10;
-    doc.setFontSize(10);
-    doc.setFont('helvetica', 'normal');
-    doc.text(`Date: ${new Date(order.date).toLocaleDateString()}`, margin, y);
-    y+= 15;
-    
-    const tableHead = ['Produit', 'Quantité', 'Prix U. TTC', 'TVA', 'Total TTC'];
-    const tableBody = order.items.map(item => {
-        const product = products.find(p => p.id === item.productId);
-        const price = client?.customPrices?.[item.productId] ?? item.sellingPrice ?? product?.sellingPrice ?? 0;
-        const tvaRate = item.tva ?? product?.tva ?? '0';
-        const totalTTC = price * item.originalQuantity;
-
-        return [
-            item.productName.toUpperCase(),
-            item.originalQuantity.toString(),
-            `${price.toFixed(2)} €`,
-            `${tvaRate}%`,
-            `${totalTTC.toFixed(2)} €`
-        ];
-    });
-
-    (doc as any).autoTable({ startY: y, head: [tableHead], body: tableBody, theme: 'grid' });
-    y = (doc as any).lastAutoTable.finalY + 10;
-
-    let totalHT = 0;
-    let totalTTC = 0;
-    const taxes: {[key: string]: number} = {};
-
-    order.items.forEach(item => {
-        const product = products.find(p => p.id === item.productId);
-        const price = client?.customPrices?.[item.productId] ?? item.sellingPrice ?? product?.sellingPrice ?? 0;
-        const tvaRate = item.tva ?? product?.tva ?? '0';
-        const priceHT = getPriceHT(price, tvaRate);
-        const itemTotalTTC = price * item.originalQuantity;
-        const itemTotalHT = priceHT * item.originalQuantity;
-
-        totalTTC += itemTotalTTC;
-        totalHT += itemTotalHT;
-
-        if (!taxes[tvaRate]) taxes[tvaRate] = 0;
-        taxes[tvaRate] += itemTotalTTC - itemTotalHT;
-    });
-
-    doc.setFontSize(10);
-    doc.text(`Total HT: ${totalHT.toFixed(2)} €`, pageWidth - margin, y, { align: 'right' });
-    y += 7;
-    
-    Object.entries(taxes).forEach(([rate, amount]) => {
-         if (amount > 0) {
-             doc.text(`Dont TVA ${rate}%: ${amount.toFixed(2)} €`, pageWidth - margin, y, { align: 'right' });
-             y += 5;
-         }
-    });
-
-    doc.setFontSize(12);
-    doc.setFont('helvetica', 'bold');
-    doc.text(`Total TTC: ${totalTTC.toFixed(2)} €`, pageWidth - margin, y, { align: 'right' });
-
-    doc.save(`devis_${order.id.slice(0, 5)}.pdf`);
-};
-
-
-function ProOrdersPage() {
-    const [orders, setOrders] = useState<Order[]>([]);
-    const [products, setProducts] = useState<Product[]>([]);
-    const [clients, setClients] = useState<Client[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
-    const { client, userRole } = useAuth();
-    const [activeTab, setActiveTab] = useState<"current" | "history">("current");
-
-     useEffect(() => {
-        const clientsUnsub = onSnapshot(collection(db, "clients"), (snapshot) => {
-            setClients(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Client)));
-        });
-        return () => clientsUnsub();
-    }, []);
-
-    useEffect(() => {
-        setIsLoading(true);
-
-        const productsUnsubscribe = onSnapshot(collection(db, "products"), (snapshot) => {
-            setProducts(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Product)));
-        });
-
-        let orderQuery;
-        
-        if (client?.id) {
-             orderQuery = query(
-                collection(db, "orders"), 
-                where("clientId", "==", client.id)
-            );
-        } else if (userRole === 'Patron') {
-            orderQuery = query(collection(db, "orders"), where("clientId", ">", ""));
-        } else if (userRole === 'Pro' && !client?.id) {
-            setOrders([]);
-            setIsLoading(false);
-            return () => productsUnsubscribe();
-        } else {
-            setOrders([]);
-            setIsLoading(false);
-            return () => productsUnsubscribe();
-        }
-
-        const unsubscribe = onSnapshot(orderQuery, (snapshot) => {
-            const fetchedOrders: Order[] = [];
-            snapshot.forEach(doc => {
-                fetchedOrders.push({ id: doc.id, ...doc.data() } as Order);
-            });
-            fetchedOrders.sort((a,b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-            setOrders(fetchedOrders);
-            setIsLoading(false);
-        }, () => setIsLoading(false));
-
-        return () => {
-            unsubscribe();
-            productsUnsubscribe();
-        };
-    }, [client, userRole]);
-
-    const { currentOrders, historyOrders } = useMemo(() => {
-        const current = orders.filter(o => o.status === 'En attente' || o.status === 'Panier' || o.status === 'Validé');
-        const history = orders.filter(o => o.status === 'Livré' || o.status === 'Refusé');
-        return { currentOrders: current, historyOrders: history };
-    }, [orders]);
-
-
-    if (isLoading) {
-        return (
-            <div className="flex items-center justify-center min-h-screen bg-background">
-                <Loader2 className="h-16 w-16 animate-spin text-primary" />
-            </div>
-        );
-    }
-    
-    if ((userRole !== 'Pro' && userRole !== 'Patron') || (userRole === 'Pro' && !client)) {
-        return (
-             <div className="flex items-center justify-center min-h-screen bg-background">
-                <Card className="w-full max-w-sm text-center">
-                    <CardHeader>
-                        <CardTitle>Accès refusé</CardTitle>
-                        <CardDescription>Vous n'avez pas les droits pour accéder à cette page.</CardDescription>
-                    </CardHeader>
-                    <CardContent>
-                        <Button asChild>
-                            <Link href="/">Retour</Link>
-                        </Button>
-                    </CardContent>
-                </Card>
-             </div>
-        )
-    }
-
-    const renderOrderList = (orderList: Order[]) => (
-         <div className="space-y-4">
-            {orderList.length > 0 ? (
-                orderList.map(order => {
-                    const orderClient = clients.find(c => c.id === order.clientId);
-                    return (
-                        <Card key={order.id}>
-                        <CardHeader>
-                            <div className="flex justify-between items-center">
-                            <div>
-                                <CardTitle className="text-lg">{order.name || `Commande #${order.id.slice(0,5)}`}</CardTitle>
-                                {userRole === 'Patron' && !client && orderClient && <CardDescription>Client: {orderClient.name}</CardDescription>}
-                            </div>
-                            <Badge variant={statusColors[order.status]}>
-                                <span className={`mr-2 h-2 w-2 rounded-full ${statusBgColors[order.status]}`}></span>
-                                {order.status}
-                            </Badge>
-                            </div>
-                            <CardDescription>
-                                {format(new Date(order.date), 'PPP', { locale: fr })} - {order.items.length} article(s)
-                            </CardDescription>
-                        </CardHeader>
-                        <CardFooter className="justify-end">
-                            <Button variant="outline" size="sm" onClick={() => generateOrderPdf(order, products, orderClient || null)}>
-                                <Download className="mr-2 h-4 w-4"/>
-                                Télécharger le devis
-                            </Button>
-                        </CardFooter>
-                        </Card>
-                    );
-                })
-            ) : (
-                <div className="text-center py-16 text-muted-foreground">
-                    <p>Aucune commande dans cette catégorie.</p>
-                </div>
-            )}
-        </div>
-    );
-
-    return (
-        <div className="container mx-auto p-4 sm:p-6 lg:p-8">
-            <header className="flex items-center mb-6 pb-4 border-b">
-                 <Button variant="outline" size="icon" className="mr-4" asChild>
-                    <Link href="/pro">
-                        <ArrowLeft className="h-4 w-4" />
-                    </Link>
-                </Button>
-                <div className="flex-grow">
-                    <h1 className="text-3xl font-bold font-headline text-foreground flex items-center gap-2">
-                        <History />
-                        Mes Commandes
-                    </h1>
-                </div>
-            </header>
-
-            <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as any)} className="w-full">
-                <TabsList className="grid w-full grid-cols-2">
-                    <TabsTrigger value="current">Commandes en cours</TabsTrigger>
-                    <TabsTrigger value="history">Historique</TabsTrigger>
-                </TabsList>
-                <TabsContent value="current" className="mt-6">
-                    {renderOrderList(currentOrders)}
-                </TabsContent>
-                <TabsContent value="history" className="mt-6">
-                     {renderOrderList(historyOrders)}
-                </TabsContent>
-            </Tabs>
-        </div>
-    );
+function StatusTimeline({ order }: { order: Order }) {
+  if (order.status === "Refusé") return <Badge variant="destructive">Refusée</Badge>;
+  if (order.status === "Panier") return <Badge variant="secondary">Panier enregistré</Badge>;
+  const current = stepIndex(order);
+  return (
+    <ol className="flex items-center gap-1 text-xs" aria-label={`Statut : ${order.status}`}>
+      {STEPS.map((label, i) => (
+        <li key={label} className="flex items-center gap-1">
+          <span className={cn("flex h-5 w-5 items-center justify-center rounded-full border text-[10px]", i <= current ? "border-primary bg-primary text-primary-foreground" : "text-muted-foreground")}>
+            {i <= current ? <Check className="h-3 w-3" /> : i + 1}
+          </span>
+          <span className={cn(i <= current ? "font-semibold" : "text-muted-foreground")}>{label}</span>
+          {i < STEPS.length - 1 && <span className={cn("mx-0.5 h-px w-3 bg-border sm:w-5", i < current && "bg-primary")} />}
+        </li>
+      ))}
+    </ol>
+  );
 }
 
-export default ProOrdersPage;
+function Empty({ text, loading }: { text: string; loading: boolean }) {
+  return (
+    <div className="flex flex-col items-center py-16 text-center">
+      <span className="mb-3 flex h-14 w-14 items-center justify-center rounded-full bg-accent text-accent-foreground">
+        <History className="h-7 w-7" aria-hidden />
+      </span>
+      <p className="text-sm text-muted-foreground">{loading ? "Chargement…" : text}</p>
+      {!loading && <Button asChild variant="outline" className="mt-4"><Link href="/pro">Voir le catalogue</Link></Button>}
+    </div>
+  );
+}
+
+export default function ProOrdersPage() {
+  const router = useRouter();
+  const { withClient, products, productsById, addLines, info, orders, ordersLoading, refreshOrders } = usePro();
+  const documents = useSWR<BillingDocument[]>(withClient("/api/pro/documents"), fetcher);
+  const [detail, setDetail] = useState<Order | null>(null);
+
+  const orderTotal = (o: Order) => {
+    const delivered = o.status === "Livré";
+    return computeTotals(
+      o.items.map((i) => ({
+        totalTTC: lineTotalTTC({ ...i, originalQuantity: delivered ? i.deliveredQuantity ?? i.originalQuantity : i.originalQuantity }, productsById.get(i.productId)),
+        tva: i.tva,
+      })),
+    ).totalTTC;
+  };
+
+  const reorder = (o: Order) => {
+    const added = addLines(o.items.map((i) => ({ productId: i.productId, quantity: i.originalQuantity })));
+    void runAction(async () => {
+      if (!added) throw new Error("Ces produits ne sont plus disponibles dans votre catalogue.");
+      return true;
+    }, { success: `${added} produit(s) ajouté(s) au panier.` }).then((ok) => ok && router.push("/pro/cart"));
+  };
+
+  const removeCart = async (o: Order) => {
+    const ok = await runAction(() => api.del(withClient(`/api/pro/orders/${o.id}`)), { success: "Panier supprimé." });
+    if (ok) void refreshOrders();
+    setDetail(null);
+  };
+
+  const downloadQuote = (o: Order) =>
+    runAction(async () => {
+      const { downloadOrderPdf } = await import("@/lib/pdf/orders");
+      if (!info) throw new Error("Informations non chargées.");
+      await downloadOrderPdf({ order: o, products, company: info.company, client: info.client, kind: "devis" });
+      return true;
+    }, { error: "Génération du PDF impossible" });
+
+  const downloadDocument = (d: BillingDocument) =>
+    runAction(async () => {
+      const { downloadDocumentPdf } = await import("@/lib/pdf/documents");
+      await downloadDocumentPdf(d, withDefaults({ company: info?.company, invoice: info?.invoice }));
+      return true;
+    }, { error: "Génération du PDF impossible" });
+
+  const { current, history } = useMemo(
+    () => ({
+      current: orders.filter((o) => ["Panier", "En attente", "Validé"].includes(o.status)),
+      history: orders.filter((o) => ["Livré", "Refusé"].includes(o.status)),
+    }),
+    [orders],
+  );
+
+  const renderOrders = (items: Order[], empty: string) =>
+    items.length === 0 ? (
+      <Empty text={empty} loading={ordersLoading} />
+    ) : (
+      <Card className="divide-y overflow-hidden">
+        {items.map((o) => (
+          <button key={o.id} type="button" onClick={() => setDetail(o)} className="flex w-full items-center gap-3 p-4 text-left transition-colors hover:bg-accent/50">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                <p className="font-semibold">Commande n°{o.number}</p>
+                <p className="font-semibold tabular-nums">{formatEuro(orderTotal(o))}</p>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {format(new Date(o.date), "d MMMM yyyy", { locale: fr })} · {o.items.length} produit{o.items.length > 1 ? "s" : ""}
+                {o.requestedDeliveryDate && (
+                  <span className="ml-1 inline-flex items-center gap-1">
+                    · <CalendarDays className="h-3 w-3" />livraison le {format(new Date(o.requestedDeliveryDate), "d MMM", { locale: fr })}
+                  </span>
+                )}
+              </p>
+              <StatusTimeline order={o} />
+            </div>
+            <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden />
+          </button>
+        ))}
+      </Card>
+    );
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      <h1 className="text-2xl font-bold sm:text-3xl">Mes commandes</h1>
+      <Tabs defaultValue="current">
+        <TabsList className="grid h-11 w-full grid-cols-3">
+          <TabsTrigger value="current">En cours{current.length ? ` (${current.length})` : ""}</TabsTrigger>
+          <TabsTrigger value="history">Historique</TabsTrigger>
+          <TabsTrigger value="documents">Factures</TabsTrigger>
+        </TabsList>
+        <TabsContent value="current" className="mt-4">{renderOrders(current, "Aucune commande en cours.")}</TabsContent>
+        <TabsContent value="history" className="mt-4">{renderOrders(history, "Aucune commande passée pour le moment.")}</TabsContent>
+        <TabsContent value="documents" className="mt-4">
+          {(documents.data ?? []).length === 0 ? (
+            <Empty text="Aucune facture pour le moment." loading={documents.isLoading} />
+          ) : (
+            <Card className="divide-y overflow-hidden">
+              {(documents.data ?? []).map((d) => (
+                <div key={d.id} className="flex items-center gap-3 p-4">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground">
+                    <FileText className="h-5 w-5" aria-hidden />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold">{d.type} {d.number}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {format(new Date(d.date), "d MMMM yyyy", { locale: fr })} · {formatEuro(d.totals.totalTTC)} TTC
+                      {d.dueDate && ` · échéance ${format(new Date(d.dueDate), "d MMM yyyy", { locale: fr })}`}
+                    </p>
+                  </div>
+                  <Button variant="outline" size="icon" className="h-10 w-10 shrink-0" onClick={() => downloadDocument(d)} aria-label={`Télécharger ${d.type} ${d.number ?? ""}`}>
+                    <Download className="h-4 w-4" />
+                  </Button>
+                </div>
+              ))}
+            </Card>
+          )}
+        </TabsContent>
+      </Tabs>
+
+      <Dialog open={!!detail} onOpenChange={(open) => !open && setDetail(null)}>
+        <DialogContent className="flex max-h-[100dvh] max-w-2xl flex-col">
+          <DialogHeader className="pr-6 text-left">
+            <DialogTitle>Commande n°{detail?.number}</DialogTitle>
+            <DialogDescription asChild>
+              <div className="space-y-2">
+                {detail && <StatusTimeline order={detail} />}
+                {detail && <p>{format(new Date(detail.date), "EEEE d MMMM yyyy", { locale: fr })}</p>}
+              </div>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-background text-left text-xs uppercase text-muted-foreground">
+                <tr><th className="py-2 pr-2">Produit</th><th className="p-2 text-right">Cdé</th><th className="p-2 text-right">Livré</th><th className="py-2 pl-2 text-right">Total</th></tr>
+              </thead>
+              <tbody>
+                {detail?.items.map((i) => {
+                  const delivered = detail.status === "Livré" ? i.deliveredQuantity ?? i.originalQuantity : undefined;
+                  return (
+                    <tr key={`${i.productId}-${i.orderAsUnits}`} className="border-t">
+                      <td className="py-2 pr-2">{i.productName}</td>
+                      <td className="p-2 text-right tabular-nums">{i.originalQuantity}</td>
+                      <td className={cn("p-2 text-right tabular-nums", delivered !== undefined && delivered < i.originalQuantity && "font-semibold text-orange-600")}>{delivered ?? "—"}</td>
+                      <td className="whitespace-nowrap py-2 pl-2 text-right tabular-nums">{formatEuro(lineTotalTTC({ ...i, originalQuantity: delivered ?? i.originalQuantity }, productsById.get(i.productId)))}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            {detail?.note && <p className="mt-3 rounded-lg bg-muted p-3 text-sm"><strong>Note :</strong> {detail.note}</p>}
+          </div>
+          {detail && (
+            <DialogFooter className="flex-row flex-wrap gap-2 border-t pt-3 sm:justify-between">
+              <p className="mr-auto self-center text-lg font-bold tabular-nums">{formatEuro(orderTotal(detail))} <span className="text-xs font-normal text-muted-foreground">TTC</span></p>
+              <div className="flex flex-wrap gap-2">
+                {detail.status === "Panier" && (
+                  <Button variant="ghost" className="text-destructive" onClick={() => removeCart(detail)}><Trash2 className="mr-2 h-4 w-4" />Supprimer</Button>
+                )}
+                <Button variant="outline" onClick={() => downloadQuote(detail)}><Download className="mr-2 h-4 w-4" />Devis PDF</Button>
+                <Button onClick={() => reorder(detail)}><RotateCcw className="mr-2 h-4 w-4" />Recommander</Button>
+              </div>
+            </DialogFooter>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

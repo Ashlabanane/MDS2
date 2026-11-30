@@ -3,14 +3,12 @@
 import { useState, useMemo, useRef, useEffect } from "react";
 import type { Product } from "@/lib/types";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle,  DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Camera, RefreshCw, Trash2, X, FileDown, VideoOff } from "lucide-react";
+import { Camera, RefreshCw, Trash2,  FileDown, VideoOff } from "lucide-react";
 import Image from "next/image";
-import jsPDF from "jspdf";
-import JsBarcode from "jsbarcode";
 import { useToast } from "@/hooks/use-toast";
 import { useDebounce } from "@/hooks/use-debounce";
 
@@ -43,7 +41,7 @@ export default function PriceTagGenerator({ products, isOpen, onOpenChange }: Pr
   const debouncedSearch = useDebounce(search, 300);
 
   const searchResults = useMemo(() => {
-    if (debouncedSearch.length < 3) return [];
+    if (debouncedSearch.trim().length < 2) return [];
     return products.filter(p => p.name.toLowerCase().includes(debouncedSearch.toLowerCase()));
   }, [debouncedSearch, products]);
 
@@ -135,124 +133,24 @@ export default function PriceTagGenerator({ products, isOpen, onOpenChange }: Pr
     setVignettes(vignettes.filter(v => v.id !== id));
   };
   
+  const [isGenerating, setIsGenerating] = useState(false);
+
   const generatePdf = async () => {
-    if(vignettes.length === 0) {
-      toast({
-        variant: "destructive",
-        title: "Aucune vignette",
-        description: "Veuillez ajouter au moins une vignette avant de générer le PDF.",
-      });
+    if (vignettes.length === 0) {
+      toast({ variant: "destructive", title: "Aucune vignette", description: "Ajoutez au moins une vignette avant de générer le PDF." });
       return;
     }
-
-    const doc = new jsPDF();
-    const pageHeight = doc.internal.pageSize.getHeight();
-    const pageWidth = doc.internal.pageSize.getWidth();
-    const margin = 10;
-    const vignetteHeight = pageHeight / 3;
-
-    for (let i = 0; i < vignettes.length; i++) {
-      const vignette = vignettes[i];
-      const vignetteIndexOnPage = i % 3;
-
-      if (i > 0 && vignetteIndexOnPage === 0) {
-        doc.addPage();
-      }
-      
-      const y = (vignetteIndexOnPage * vignetteHeight);
-
-      const hasVisuals = vignette.photo || vignette.barcode;
-
-      if (hasVisuals) {
-        const visualX = margin + 5;
-        const textX = margin + 75;
-
-        if (vignette.photo) {
-           try {
-            const imgData = await new Promise<string>((resolve, reject) => {
-                const img = new window.Image();
-                img.crossOrigin = 'Anonymous';
-                img.onload = () => {
-                    const canvas = document.createElement('canvas');
-                    canvas.width = img.naturalWidth;
-                    canvas.height = img.naturalHeight;
-                    const ctx = canvas.getContext('2d');
-                    if(ctx){
-                      ctx.drawImage(img, 0, 0);
-                      resolve(canvas.toDataURL('image/jpeg'));
-                    } else {
-                      reject(new Error('Could not get canvas context'));
-                    }
-                };
-                img.onerror = reject;
-                img.src = vignette.photo;
-              });
-            
-            const imgHeight = 40;
-            const imgWidth = 60; 
-            doc.addImage(imgData, 'JPEG', visualX, y + (vignetteHeight / 2) - 25, imgWidth, imgHeight);
-           } catch(e) {
-            console.error("Error loading image for PDF:", e);
-           }
-        }
-        
-        if (vignette.barcode) {
-          const canvas = document.createElement('canvas');
-          try {
-            JsBarcode(canvas, vignette.barcode, {
-              format: "CODE128",
-              height: 40,
-              width: 1,
-              displayValue: true,
-              fontSize: 10,
-              margin: 0
-            });
-            const barcodeDataUrl = canvas.toDataURL("image/png");
-            doc.addImage(barcodeDataUrl, 'PNG', visualX, y + vignetteHeight - 30, 60, 20);
-          } catch (e) {
-             console.error('Barcode generation error:', e);
-          }
-        }
-
-        doc.setFontSize(22);
-        doc.setFont('helvetica', 'normal');
-        doc.text(vignette.productName, textX, y + (vignetteHeight * 0.3), {align: 'left', maxWidth: pageWidth - textX - margin });
-        
-        if (vignette.description) {
-            doc.setFontSize(14);
-            doc.text(vignette.description, textX, y + (vignetteHeight * 0.45), {align: 'left', maxWidth: pageWidth - textX - margin});
-        }
-        
-        doc.setFontSize(48);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(255, 0, 0);
-        const rightColCenter = textX + (pageWidth - textX - margin) / 2;
-        doc.text(`${vignette.price} €`, rightColCenter, y + (vignetteHeight * 0.7), {align: 'center'});
-        doc.setTextColor(0, 0, 0);
-
-      } else {
-        // Centered layout
-        doc.setFontSize(28);
-        doc.setFont('helvetica', 'normal');
-        doc.text(vignette.productName, pageWidth / 2, y + (vignetteHeight * 0.3), { align: 'center' });
-
-        if (vignette.description) {
-          doc.setFontSize(16);
-          doc.text(vignette.description, pageWidth / 2, y + (vignetteHeight * 0.45), { align: 'center' });
-        }
-
-        doc.setFontSize(48);
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(255, 0, 0);
-        doc.text(`${vignette.price} €`, pageWidth / 2, y + (vignetteHeight * 0.7), { align: 'center' });
-        doc.setTextColor(0, 0, 0);
-      }
+    setIsGenerating(true);
+    try {
+      const { downloadPriceTagsPdf } = await import("@/lib/pdf/labels");
+      await downloadPriceTagsPdf(vignettes);
+      toast({ title: "PDF généré", description: "Codes-barres imprimés en EAN-13 quand le code est valide." });
+    } catch (error) {
+      toast({ variant: "destructive", title: "Génération du PDF impossible", description: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setIsGenerating(false);
     }
-    
-    doc.save('vignettes_prix.pdf');
-    toast({ title: 'PDF généré avec succès !' });
   };
-
 
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
@@ -270,13 +168,13 @@ export default function PriceTagGenerator({ products, isOpen, onOpenChange }: Pr
             
             <div className="relative">
               <Input
-                  placeholder="Rechercher un produit existant (3+ caractères)"
+                  placeholder="Rechercher un produit existant"
                   value={search}
                   onChange={e => setSearch(e.target.value)}
                   onFocus={() => setSearchOpen(true)}
                   onBlur={() => setTimeout(() => setSearchOpen(false), 150)}
               />
-              {searchOpen && debouncedSearch.length >= 3 && (
+              {searchOpen && debouncedSearch.trim().length >= 2 && (
                 <div className="absolute top-full left-0 right-0 z-10 mt-1 border bg-background rounded-md shadow-lg">
                   <ScrollArea className="h-72">
                       {searchResults.length > 0 ? (
@@ -310,7 +208,7 @@ export default function PriceTagGenerator({ products, isOpen, onOpenChange }: Pr
             <div className="flex flex-col gap-2">
                 <Label>Photo</Label>
                 <div className="w-full aspect-square bg-muted rounded-md overflow-hidden flex items-center justify-center relative">
-                    {currentVignette.photo ? <Image src={currentVignette.photo} alt="Aperçu" layout="fill" objectFit="cover" /> : <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover"></video>}
+                    {currentVignette.photo ? <Image src={currentVignette.photo} alt="Aperçu" fill className="object-cover" unoptimized={currentVignette.photo.startsWith("data:")} /> : <video ref={videoRef} autoPlay playsInline className="w-full h-full object-cover"></video>}
                     {hasCameraPermission === false && !currentVignette.photo && (
                         <div className="absolute flex flex-col items-center text-white">
                         <VideoOff className="h-10 w-10 mb-2"/>
@@ -330,7 +228,7 @@ export default function PriceTagGenerator({ products, isOpen, onOpenChange }: Pr
           <div className="flex flex-col gap-4">
              <div className="flex justify-between items-center">
                  <h3 className="font-semibold text-lg">Vignettes à Imprimer ({vignettes.length})</h3>
-                 <Button variant="outline" size="sm" onClick={generatePdf} disabled={vignettes.length === 0}><FileDown className="mr-2"/>Générer PDF</Button>
+                 <Button variant="outline" size="sm" onClick={generatePdf} disabled={vignettes.length === 0 || isGenerating}><FileDown className="mr-2"/>{isGenerating ? "Génération…" : "Générer PDF"}</Button>
              </div>
              <ScrollArea className="border rounded-md h-full">
                 <div className="p-4 space-y-2">

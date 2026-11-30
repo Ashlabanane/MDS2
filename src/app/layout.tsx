@@ -1,30 +1,36 @@
-import type { Metadata } from 'next';
-import './globals.css';
-import { Toaster } from "@/components/ui/toaster"
-import { AuthProvider } from '@/contexts/AuthContext';
+import type { Metadata, Viewport } from "next";
+import { Inter } from "next/font/google";
+import "./globals.css";
+import { Toaster } from "@/components/ui/toaster";
+import { AuthProvider } from "@/contexts/AuthContext";
+import ServiceWorkerRegister from "@/components/pwa/ServiceWorkerRegister";
+
+// Police auto-hébergée au build : aucune requête vers Google au chargement.
+const inter = Inter({ subsets: ["latin"], display: "swap", variable: "--font-body" });
 
 export const metadata: Metadata = {
-  title: 'Le Monde Des Saveurs',
-  description: 'Gestion d’épicerie simple et efficace.',
+  title: { default: "Le Monde Des Saveurs", template: "%s · Le Monde Des Saveurs" },
+  description: "Gestion d’épicerie simple et efficace.",
+  manifest: "/manifest.webmanifest",
+  applicationName: "Le Monde Des Saveurs",
+  appleWebApp: { capable: true, title: "MDS", statusBarStyle: "default" },
+  icons: { icon: "/icons/icon-192.png", apple: "/icons/apple-touch-icon.png" },
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  themeColor: "#2563eb",
+};
+
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="fr">
-      <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link href="https://fonts.googleapis.com/css2?family=PT+Sans:wght@400;700&display=swap" rel="stylesheet" />
-      </head>
+    <html lang="fr" className={inter.variable}>
       <body className="font-body antialiased">
         <AuthProvider>
           {children}
           <Toaster />
+          <ServiceWorkerRegister />
         </AuthProvider>
       </body>
     </html>

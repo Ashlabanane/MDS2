@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect } from 'react';
 import type { Location } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import {

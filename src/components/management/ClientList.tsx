@@ -15,7 +15,6 @@ import {
   DialogHeader,
   DialogTitle,
   DialogFooter,
-  DialogDescription,
 } from "@/components/ui/dialog";
 import {
   AlertDialog,
@@ -44,6 +43,9 @@ const defaultClient: Omit<Client, 'id'> = {
   postalCode: '', 
   city: '', 
   phone: '',
+  email: '',
+  siret: '',
+  tvaIntra: '',
   proAccessCode: '',
 };
 
@@ -64,6 +66,9 @@ export default function ClientList({ clients, onAdd, onUpdate, onDelete }: Clien
               postalCode: client.postalCode,
               city: client.city,
               phone: client.phone,
+              email: client.email ?? '',
+              siret: client.siret ?? '',
+              tvaIntra: client.tvaIntra ?? '',
               proAccessCode: client.proAccessCode?.replace(/^MDS-/i, '') || '',
               availableProductIds: client.availableProductIds || []
             });
@@ -82,6 +87,9 @@ export default function ClientList({ clients, onAdd, onUpdate, onDelete }: Clien
               postalCode: clientToEdit.postalCode,
               city: clientToEdit.city,
               phone: clientToEdit.phone,
+              email: clientToEdit.email ?? '',
+              siret: clientToEdit.siret ?? '',
+              tvaIntra: clientToEdit.tvaIntra ?? '',
               proAccessCode: clientToEdit.proAccessCode?.replace(/^MDS-/i, '') || '',
               availableProductIds: clientToEdit.availableProductIds || []
             } : defaultClient;
@@ -110,7 +118,8 @@ export default function ClientList({ clients, onAdd, onUpdate, onDelete }: Clien
             finalCode = `MDS-${codePart}`;
         }
         
-        const dataToSave = { ...formData, proAccessCode: finalCode };
+        const { customPrices: _prices, ...rest } = formData;
+        const dataToSave = { ...rest, proAccessCode: finalCode };
 
         if (clientToEdit) {
             onUpdate(clientToEdit.id, dataToSave);
@@ -197,9 +206,25 @@ export default function ClientList({ clients, onAdd, onUpdate, onDelete }: Clien
                         <Input id="city" value={formData.city} onChange={(e) => setFormData({...formData, city: e.target.value})} />
                     </div>
                  </div>
-                 <div className="space-y-1">
-                    <Label htmlFor="phone">Téléphone</Label>
-                    <Input id="phone" value={formData.phone} onChange={(e) => setFormData({...formData, phone: e.target.value})} />
+                 <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                        <Label htmlFor="phone">Téléphone</Label>
+                        <Input id="phone" value={formData.phone} onChange={(e) => setFormData({...formData, phone: e.target.value})} />
+                    </div>
+                    <div className="space-y-1">
+                        <Label htmlFor="email">E-mail (notifications)</Label>
+                        <Input id="email" type="email" value={formData.email ?? ''} onChange={(e) => setFormData({...formData, email: e.target.value})} />
+                    </div>
+                </div>
+                 <div className="grid grid-cols-2 gap-2">
+                    <div className="space-y-1">
+                        <Label htmlFor="siret">SIRET</Label>
+                        <Input id="siret" value={formData.siret ?? ''} onChange={(e) => setFormData({...formData, siret: e.target.value})} />
+                    </div>
+                    <div className="space-y-1">
+                        <Label htmlFor="tvaIntra">TVA intracom.</Label>
+                        <Input id="tvaIntra" value={formData.tvaIntra ?? ''} onChange={(e) => setFormData({...formData, tvaIntra: e.target.value})} />
+                    </div>
                 </div>
                 <div className="space-y-1 pt-4 border-t">
                     <Label htmlFor="proAccessCode">Code d'Accès Professionnel</Label>
