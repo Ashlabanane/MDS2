@@ -202,7 +202,7 @@ export default function ReceptionForm({
     if (/^\d{6,14}$/.test(code)) {
       const result = addByBarcode(code);
       scanSignal(result.ok);
-      toast(result.ok ? { title: result.message } : { variant: "destructive", title: result.message, description: "Créez le produit avec « Nouveau produit »." });
+      if (!result.ok) toast({ variant: "destructive", title: result.message, description: "Créez le produit avec « Nouveau produit »." });
       if (result.ok) setQuery("");
       return;
     }
@@ -238,7 +238,6 @@ export default function ReceptionForm({
       setQuery("");
       setQuantity(created, 1);
       setPanel("list");
-      toast({ title: "Produit créé et ajouté", description: created.name });
     } else if (productToEdit) {
       onUpdateProduct({ ...productToEdit, ...data } as Product, newImage);
       setProductToEdit(null);

@@ -42,7 +42,7 @@ function NewClientDialog({ onCreated }: { onCreated: (id: string) => void }) {
   const [form, setForm] = useState({ name: "", address: "", postalCode: "", city: "", phone: "", email: "", siret: "", tvaIntra: "" });
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
   const submit = async () => {
-    const client = await runAction(() => api.post<{ id: string }>("/api/clients", form), { success: "Client ajouté.", error: "Création du client impossible" });
+    const client = await runAction(() => api.post<{ id: string }>("/api/clients", form), { error: "Création du client impossible" });
     if (client) {
       await refresh.clients();
       onCreated(client.id);
@@ -242,7 +242,7 @@ export default function DocumentEditorPage() {
     setSaving(true);
     const saved = await runAction(
       () => api.patch<BillingDocument>(`/api/documents/${doc.id}`, { reference: draft.reference, clientId: draft.clientId || null, notes: draft.notes, items: draft.items }),
-      { success: "Brouillon enregistré.", error: "Enregistrement impossible" },
+      { error: "Enregistrement impossible" },
     );
     setSaving(false);
     if (saved) {
@@ -259,7 +259,6 @@ export default function DocumentEditorPage() {
     });
     if (finalized) {
       await mutate(finalized, { revalidate: false });
-      await runAction(async () => true, { success: `${doc.type} ${finalized.number} finalisé(e).` });
       if (saveClientPrices) void refresh.clients();
       void downloadDocument(finalized, settings);
     }
@@ -271,7 +270,7 @@ export default function DocumentEditorPage() {
   };
 
   const saveInvoiceName = async (item: DocumentItem) => {
-    const ok = await runAction(() => api.patch(`/api/products/${item.productId}`, { invoiceName: item.productName }), { success: "Libellé de facturation mémorisé." });
+    const ok = await runAction(() => api.patch(`/api/products/${item.productId}`, { invoiceName: item.productName }), {});
     if (ok) void refresh.products();
   };
 

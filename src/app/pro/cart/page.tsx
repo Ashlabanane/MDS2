@@ -46,7 +46,6 @@ export default function ProCartPage() {
           requestedDeliveryDate: deliveryDate ? new Date(`${deliveryDate}T12:00:00`).toISOString() : undefined,
         }),
       {
-        success: status === "En attente" ? "Commande envoyée ! Vous serez prévenu dès sa validation." : "Panier enregistré dans vos commandes.",
         error: "Envoi impossible",
       },
     );

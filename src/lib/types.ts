@@ -56,8 +56,29 @@ export type Product = {
   itemsPerPallet?: number;
   isStandby?: boolean;
   secondarySuppliers?: SecondarySupplier[];
+  /**
+   * Lots supplémentaires (DLC et/ou emplacement différents). Le stock restant
+   * (stock − somme des lots) forme le lot principal décrit par dlc / locationId / aisle / rack / height.
+   */
+  lots?: ProductLot[];
   updatedAt?: string;
 };
+
+export type ProductLot = {
+  id: string;
+  productId: string;
+  /** Même unité que le stock du produit (packs pour un produit en pack). */
+  quantity: number;
+  dlc?: string;
+  locationId?: string;
+  aisle?: string;
+  rack?: number;
+  height?: number;
+  note?: string;
+};
+
+/** Raison d'une sortie de stock rapide. */
+export type QuickOutReason = 'Magasin' | 'Client particulier';
 
 export type ProductInput = Omit<Product, 'id' | 'image' | 'stock' | 'category' | 'subCategory' | 'updatedAt'> & {
   stock?: number;
@@ -199,7 +220,23 @@ export type StockMovementType =
   | 'delivery'
   | 'adjustment'
   | 'inventory'
-  | 'alert_resolution';
+  | 'alert_resolution'
+  | 'quick_in'
+  | 'quick_out'
+  | 'lot';
+
+export const MOVEMENT_LABELS: Record<StockMovementType, string> = {
+  creation: 'Création',
+  reception: 'Réception',
+  reception_cancel: 'Annulation réception',
+  delivery: 'Livraison',
+  adjustment: 'Ajustement',
+  inventory: 'Inventaire',
+  alert_resolution: 'Alerte de stock',
+  quick_in: 'Entrée rapide',
+  quick_out: 'Sortie rapide',
+  lot: 'Lot',
+};
 
 export type StockMovement = {
   id: string;
@@ -291,14 +328,6 @@ export type Client = {
   availableProductIds?: string[] | null;
 };
 
-export type Pallet = {
-  name: string;
-  items: OrderItem[];
-  totalVolume: number;
-  totalWeight: number;
-  locationGroups: string[];
-};
-
 export type AppNotification = {
   id: string;
   title: string;
@@ -342,6 +371,10 @@ export type AppSettings = {
   lowMarginThreshold: number;
   inactiveAfterDays: number;
   archiveAfterDays: number;
+  /** Poids maximal d'une palette (kg) pour le mode palette de la préparation. */
+  palletMaxWeightKg: number;
+  /** Client utilisé pour les bons de livraison du compte Caucri. */
+  caucriClientId?: string;
   invoice: {
     paymentTermsDays: number;
     paymentTermsText: string;

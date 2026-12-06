@@ -157,6 +157,30 @@ export const products = pgTable(
   ],
 );
 
+/**
+ * Lots supplémentaires d'un produit (DLC ou emplacement différents du lot principal).
+ * Le lot principal = stock du produit − somme des lots, décrit par les champs dlc / emplacement du produit.
+ */
+export const productLots = pgTable(
+  "product_lots",
+  {
+    id: id(),
+    productId: text("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "cascade" }),
+    quantity: doublePrecision("quantity").notNull(),
+    dlc: text("dlc"),
+    locationId: text("location_id"),
+    aisle: text("aisle"),
+    rack: integer("rack"),
+    height: integer("height"),
+    note: text("note"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("product_lots_product_idx").on(t.productId)],
+);
+
 export const orders = pgTable(
   "orders",
   {

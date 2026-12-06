@@ -75,11 +75,11 @@ export default function ProOrdersPage() {
     void runAction(async () => {
       if (!added) throw new Error("Ces produits ne sont plus disponibles dans votre catalogue.");
       return true;
-    }, { success: `${added} produit(s) ajouté(s) au panier.` }).then((ok) => ok && router.push("/pro/cart"));
+    }, {}).then((ok) => ok && router.push("/pro/cart"));
   };
 
   const removeCart = async (o: Order) => {
-    const ok = await runAction(() => api.del(withClient(`/api/pro/orders/${o.id}`)), { success: "Panier supprimé." });
+    const ok = await runAction(() => api.del(withClient(`/api/pro/orders/${o.id}`)), {});
     if (ok) void refreshOrders();
     setDetail(null);
   };
@@ -120,7 +120,10 @@ export default function ProOrdersPage() {
                 <p className="font-semibold tabular-nums">{formatEuro(orderTotal(o))}</p>
               </div>
               <p className="text-xs text-muted-foreground">
-                {format(new Date(o.date), "d MMMM yyyy", { locale: fr })} · {o.items.length} produit{o.items.length > 1 ? "s" : ""}
+                {o.status === "Livré" && o.deliveredAt
+                  ? `Livrée le ${format(new Date(o.deliveredAt), "d MMMM yyyy", { locale: fr })}`
+                  : format(new Date(o.date), "d MMMM yyyy", { locale: fr })}{" "}
+                · {o.items.length} produit{o.items.length > 1 ? "s" : ""}
                 {o.requestedDeliveryDate && (
                   <span className="ml-1 inline-flex items-center gap-1">
                     · <CalendarDays className="h-3 w-3" />livraison le {format(new Date(o.requestedDeliveryDate), "d MMM", { locale: fr })}
@@ -180,7 +183,13 @@ export default function ProOrdersPage() {
             <DialogDescription asChild>
               <div className="space-y-2">
                 {detail && <StatusTimeline order={detail} />}
-                {detail && <p>{format(new Date(detail.date), "EEEE d MMMM yyyy", { locale: fr })}</p>}
+                {detail && (
+                  <p>
+                    {detail.status === "Livré" && detail.deliveredAt
+                      ? `Livrée le ${format(new Date(detail.deliveredAt), "EEEE d MMMM yyyy", { locale: fr })}`
+                      : format(new Date(detail.date), "EEEE d MMMM yyyy", { locale: fr })}
+                  </p>
+                )}
               </div>
             </DialogDescription>
           </DialogHeader>

@@ -207,6 +207,31 @@ function OrderCardComponent({
   };
 
 
+  /**
+   * Compte Caucri : bon de livraison direct, sans écran de prix, au nom du client choisi dans
+   * Paramètres (sinon le client dont le nom contient « Caucri », ex. « CAUCRI EXOTIQUE »).
+   */
+  const downloadCaucriPdf = async () => {
+    const caucri =
+      (settings.caucriClientId ? clients.find((c) => c.id === settings.caucriClientId) : undefined) ??
+      clients.find((c) => c.name?.trim().toUpperCase().includes('CAUCRI')) ??
+      null;
+    const items = order.items.map((item) => {
+      const product = products.find((p) => p.id === item.productId);
+      const customPrice = caucri?.customPrices?.[item.productId];
+      return {
+        ...item,
+        sellingPrice: customPrice !== undefined && product ? clientUnitPrice(product, caucri) : (item.sellingPrice || product?.sellingPrice || 0),
+        tva: item.tva || product?.tva,
+      };
+    });
+    await runAction(async () => {
+      const { downloadOrderPdf } = await import('@/lib/pdf/orders');
+      await downloadOrderPdf({ order, items, products, company: settings.company, client: caucri ?? { name: 'CAUCRI' }, kind: 'livraison' });
+      return true;
+    }, { error: 'Génération du PDF impossible' });
+  };
+
   const getBadgeVariant = (): "default" | "secondary" | "destructive" | "outline" => {
     if (order.status === 'Livré' && order.isPartial && !order.isAcknowledged) {
         return "destructive"; // Orange-like
@@ -241,7 +266,9 @@ function OrderCardComponent({
             </Badge>
           </div>
           <CardDescription>
-            {order.requester} · {new Date(order.date).toLocaleDateString('fr-FR')} · {order.items.length} ligne{order.items.length > 1 ? 's' : ''}
+            {order.requester} · {order.status === 'Livré' && order.deliveredAt
+              ? `livrée le ${new Date(order.deliveredAt).toLocaleDateString('fr-FR')}`
+              : new Date(order.date).toLocaleDateString('fr-FR')} · {order.items.length} ligne{order.items.length > 1 ? 's' : ''}
             {order.requestedDeliveryDate && (
               <span className="block font-medium text-foreground">
                 Livraison souhaitée : {format(new Date(order.requestedDeliveryDate), 'EEEE d MMMM', { locale: fr })}
@@ -355,6 +382,26 @@ function OrderCardComponent({
             </Button>
           )}
           
+          {userRole === "Caucri" && isCaucriOrder && order.status === "Livré" && (
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button variant="ghost" className="h-10"><Download className="mr-2 h-4 w-4"/> PDF</Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Télécharger le bon de livraison ?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {order.name?.toUpperCase() || `Commande n°${order.number ?? order.id.slice(0, 5)}`}, au nom de CAUCRI.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Annuler</AlertDialogCancel>
+                  <AlertDialogAction onClick={downloadCaucriPdf}>Télécharger</AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          )}
+
           {userRole === "Patron" && (order.status === "Validé" || order.status === "Livré" || order.status === "Refusé") && (
             <Dialog open={isPdfDialogOpen} onOpenChange={handlePdfDialogOpenChange}>
                 <DialogTrigger asChild>

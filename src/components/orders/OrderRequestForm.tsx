@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Link as LinkIcon, PlusCircle, Send, ShoppingBasket, Trash2 } from "lucide-react";
 import type { Category, Location, Order, OrderItem, OrderStatus, Product, ProductInput, Rayon, Supplier } from "@/lib/types";
-import { findProductByBarcode, isCartonBarcode } from "@/lib/barcode";
+import { findProductByBarcode } from "@/lib/barcode";
 import { scanSignal } from "@/lib/scan";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -54,7 +54,6 @@ type OrderRequestFormProps = {
 
 type Line = Omit<OrderItem, "productName" | "deliveredQuantity">;
 const lineKey = (productId: string, asUnits: boolean) => `${productId}-${asUnits}`;
-const unitLabel = (product: Product, asUnits: boolean) => (product.isPack ? (asUnits ? "unité" : "pack") : "article");
 
 function AssignBarcodeDialog({
   open,
@@ -99,6 +98,34 @@ function AssignBarcodeDialog({
   );
 }
 
+type Draft = { lines: Line[]; savedAt: number };
+
+function readDraft(key: string): Draft | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const draft = JSON.parse(raw) as Draft;
+    return Array.isArray(draft?.lines) ? draft : null;
+  } catch {
+    return null;
+  }
+}
+function writeDraft(key: string, lines: Line[]) {
+  try {
+    localStorage.setItem(key, JSON.stringify({ lines, savedAt: Date.now() } satisfies Draft));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function removeDraft(key: string) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    /* stockage indisponible */
+  }
+}
+
 export default function OrderRequestForm({
   isOpen,
   setIsOpen,
@@ -129,6 +156,16 @@ export default function OrderRequestForm({
   const [cameraOpen, setCameraOpen] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
+  // Produit qu'on vient d'ajouter : son champ quantité reçoit le focus pour taper le nombre voulu.
+  const [justAdded, setJustAdded] = useState<string | null>(null);
+
+  /** ✓ ou Entrée sur une quantité : on vide la recherche et on y remet le curseur, prêt pour le scan suivant. */
+  const backToSearch = () => {
+    setJustAdded(null);
+    setQuery("");
+    setUnmatched(null);
+    requestAnimationFrame(() => searchRef.current?.focus());
+  };
 
   const productsById = useMemo(() => new Map(allProducts.map((p) => [p.id, p])), [allProducts]);
   const selectable = useMemo(() => allProducts.filter((p) => !p.isStandby), [allProducts]);
@@ -147,6 +184,40 @@ export default function OrderRequestForm({
   }, [isOpen, orderToEdit]);
 
   const isDirty = JSON.stringify(lines) !== initialKey;
+
+  // ---- Brouillon automatique : la commande en cours est gardée sur cet appareil (fermeture, panne, rechargement).
+  const draftKey = `mds-order-draft:${orderToEdit?.id ?? "new"}`;
+  const [pendingDraft, setPendingDraft] = useState<Draft | null>(null);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setSavedAt(null);
+    const draft = readDraft(draftKey);
+    const initial = JSON.stringify((orderToEdit?.items ?? []).map(({ productName: _n, deliveredQuantity: _d, ...rest }) => rest));
+    setPendingDraft(draft && draft.lines.length > 0 && JSON.stringify(draft.lines) !== initial ? draft : null);
+  }, [isOpen, draftKey, orderToEdit]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!isDirty) return;
+    if (pendingDraft) setPendingDraft(null); // on continue une nouvelle saisie : l'ancien brouillon est remplacé
+    const timer = setTimeout(() => {
+      if (writeDraft(draftKey, lines)) setSavedAt(new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }));
+    }, 600);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, isOpen, isDirty, draftKey]);
+
+  const resumeDraft = () => {
+    if (!pendingDraft) return;
+    setLines(pendingDraft.lines);
+    setPendingDraft(null);
+  };
+  const discardDraft = () => {
+    removeDraft(draftKey);
+    setPendingDraft(null);
+  };
   const lineCount = lines.length;
   const quantityOf = (productId: string, asUnits: boolean) => lines.find((l) => l.productId === productId && !!l.orderAsUnits === asUnits)?.originalQuantity ?? 0;
 
@@ -167,32 +238,38 @@ export default function OrderRequestForm({
     return quantity;
   };
 
-  /** Code-barres lu (douchette, caméra ou saisie) : un code carton ajoute un pack, un code unité une unité. */
-  const addByBarcode = (code: string): ScanResult => {
-    const product = findProductByBarcode(allProducts, code.trim());
+  const unmatchedCode = (code: string) => !findProductByBarcode(allProducts, code);
+
+  // Produit scanné à mettre en avant : on place le focus sur son bouton « Ajouter » (ou sa quantité s'il est déjà au panier).
+  const [focusProductId, setFocusProductId] = useState<string | null>(null);
+
+  /** Code-barres lu : on affiche le produit sans l'ajouter, l'utilisateur choisit lui-même la quantité. */
+  const showByBarcode = (raw: string): ScanResult => {
+    const code = raw.trim();
+    const product = findProductByBarcode(allProducts, code);
+    setJustAdded(null);
     if (!product) {
-      setUnmatched(code.trim());
+      setQuery(code);
+      setUnmatched(code);
       return { ok: false, message: `Code inconnu : ${code}` };
     }
     if (product.isStandby) return { ok: false, message: `En stand-by, non commandable : ${product.name.trim().toUpperCase()}` };
-    const asUnits = product.isPack ? !isCartonBarcode(product, code) : true;
-    const quantity = addOne(product, asUnits);
-    return { ok: true, message: `+1 ${product.name.toUpperCase()} (${quantity} ${unitLabel(product, asUnits)}${quantity > 1 ? "s" : ""})` };
+    // Pack par défaut, quel que soit le code scanné (unité ou carton) ; « Unité » reste au choix.
+    if (product.isPack) setUnitChoice((prev) => ({ ...prev, [product.id]: false }));
+    setUnmatched(null);
+    setQuery(code);
+    setFocusProductId(product.id);
+    return { ok: true, message: product.name.toUpperCase() };
   };
-
-  const unmatchedCode = (code: string) => !findProductByBarcode(allProducts, code);
 
   const handleEnter = (value: string) => {
     const code = value.trim();
     if (!code) return;
     // Une douchette tape le code puis Entrée : on ajoute directement.
     if (/^\d{6,14}$/.test(code)) {
-      const result = addByBarcode(code);
+      const result = showByBarcode(code);
       scanSignal(result.ok);
-      if (result.ok) {
-        toast({ title: result.message });
-        setQuery("");
-      } else if (!unmatchedCode(code)) {
+      if (!result.ok && !unmatchedCode(code)) {
         toast({ variant: "destructive", title: result.message });
         setQuery("");
       }
@@ -214,6 +291,15 @@ export default function OrderRequestForm({
   }, [browse, selectable]);
 
   const shown = search.active ? (browse ? search.results.filter((p) => browseProducts.includes(p)) : search.results) : browseProducts;
+  useEffect(() => {
+    if (!focusProductId || !shown.some((p) => p.id === focusProductId)) return;
+    const frame = requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(`[data-product-row="${focusProductId}"] [data-focus-target], [data-product-row="${focusProductId}"] input`)?.focus();
+      setFocusProductId(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusProductId, shown]);
+
   const unknownCode = search.active && shown.length === 0 && /^\d{6,14}$/.test(query.trim()) ? query.trim() : unmatched;
 
   const sortedLines = useMemo(
@@ -227,6 +313,7 @@ export default function OrderRequestForm({
       .map((l) => ({ ...l, productName: productsById.get(l.productId)?.name ?? "Produit inconnu" }));
     if (!items.length) return;
     onSave(items, status, orderToEdit ?? undefined);
+    removeDraft(draftKey);
     setIsOpen(false);
   };
 
@@ -240,7 +327,6 @@ export default function OrderRequestForm({
       setUnmatched(null);
       setQuery("");
       setQuantity(created.id, !created.isPack, 1);
-      toast({ title: "Produit créé et ajouté", description: created.name });
     } else if (productToEdit) {
       onUpdateProduct({ ...productToEdit, ...data } as Product, newImage);
       setProductToEdit(null);
@@ -260,14 +346,13 @@ export default function OrderRequestForm({
     setQuery("");
     const asUnits = slot === "barcode2" || !product.isPack;
     setQuantity(product.id, asUnits, quantityOf(product.id, asUnits) + 1);
-    toast({ title: "Code-barres associé et produit ajouté", description: product.name });
   };
 
   const renderResult = (product: Product) => {
     const asUnits = unitChoice[product.id] ?? !product.isPack;
     const quantity = quantityOf(product.id, asUnits);
     return (
-      <div key={product.id} className={cn("flex items-center gap-2 border-b p-2 last:border-b-0", quantity > 0 && "bg-primary/5")}>
+      <div key={product.id} data-product-row={product.id} className={cn("flex items-center gap-2 border-b p-2 last:border-b-0", quantity > 0 && "bg-primary/5")}>
         <ProductThumb product={product} onZoom={setZoomed} />
         <div className="min-w-0 flex-1">
           <p className="line-clamp-2 text-sm font-semibold leading-tight">{product.name.toUpperCase()}</p>
@@ -279,9 +364,23 @@ export default function OrderRequestForm({
         {product.isStandby && quantity === 0 ? (
           <span className="shrink-0 rounded-md bg-amber-100 px-2 py-1 text-xs font-semibold text-amber-900">Stand-by</span>
         ) : quantity > 0 ? (
-          <QtyStepper value={quantity} onChange={(q) => setQuantity(product.id, asUnits, q)} label={product.name} />
+          <QtyStepper
+            value={quantity}
+            onChange={(q) => setQuantity(product.id, asUnits, q)}
+            label={product.name}
+            autoFocus={justAdded === product.id}
+            onConfirm={backToSearch}
+          />
         ) : (
-          <Button type="button" className="h-10 shrink-0" onClick={() => setQuantity(product.id, asUnits, 1)}>
+          <Button
+            type="button"
+            data-focus-target
+            className="h-10 shrink-0"
+            onClick={() => {
+              setQuantity(product.id, asUnits, 1);
+              setJustAdded(product.id);
+            }}
+          >
             Ajouter
           </Button>
         )}
@@ -291,6 +390,16 @@ export default function OrderRequestForm({
 
   const searchPanel = (
     <section className={cn("flex min-h-0 flex-1 flex-col gap-2 md:flex", panel !== "search" && "hidden")} aria-label="Recherche de produits">
+      {pendingDraft && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+          <span className="min-w-0 flex-1">
+            Commande non terminée retrouvée : {pendingDraft.lines.length} produit{pendingDraft.lines.length > 1 ? "s" : ""}, enregistrée à{" "}
+            {new Date(pendingDraft.savedAt).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}.
+          </span>
+          <Button type="button" size="sm" className="h-9" onClick={resumeDraft}>Reprendre</Button>
+          <Button type="button" size="sm" variant="ghost" className="h-9" onClick={discardDraft}>Ignorer</Button>
+        </div>
+      )}
       <div className="flex gap-2">
         <SearchField value={query} onChange={(v) => { setQuery(v); setUnmatched(null); }} onEnter={handleEnter} inputRef={searchRef} placeholder="Nom, code-barres ou douchette…" />
         <Button type="button" variant="outline" size="icon" className="h-11 w-11 shrink-0" onClick={() => setCameraOpen(true)} aria-label="Scanner avec la caméra">
@@ -406,7 +515,10 @@ export default function OrderRequestForm({
       <Dialog open={isOpen} onOpenChange={(open) => (open ? setIsOpen(true) : requestClose())}>
         <DialogContent className={WORK_DIALOG_CLASS} onPointerDownOutside={(e) => e.preventDefault()}>
           <DialogHeader className="shrink-0 pr-8 text-left">
-            <DialogTitle>{orderToEdit ? "Modifier le bon de commande" : "Nouveau bon de commande"}</DialogTitle>
+            <DialogTitle className="flex flex-wrap items-baseline gap-x-3">
+              {orderToEdit ? "Modifier le bon de commande" : "Nouveau bon de commande"}
+              {savedAt && isDirty && <span className="text-xs font-normal text-muted-foreground">Brouillon sauvegardé à {savedAt}</span>}
+            </DialogTitle>
             <DialogDescription className="hidden sm:block">Recherchez, scannez ou parcourez les catégories ; les quantités s&apos;ajustent directement.</DialogDescription>
           </DialogHeader>
 
@@ -448,12 +560,20 @@ export default function OrderRequestForm({
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Continuer la saisie</AlertDialogCancel>
-            <AlertDialogAction onClick={() => { setConfirmClose(false); setIsOpen(false); }}>Abandonner</AlertDialogAction>
+            <AlertDialogAction onClick={() => { setConfirmClose(false); removeDraft(draftKey); setIsOpen(false); }}>Abandonner</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
-      <CameraScanDialog open={cameraOpen} onOpenChange={setCameraOpen} onScan={addByBarcode} />
+      <CameraScanDialog
+        open={cameraOpen}
+        onOpenChange={setCameraOpen}
+        onScan={(code) => {
+          const result = showByBarcode(code);
+          if (result.ok) setCameraOpen(false);
+          return result;
+        }}
+      />
 
       {unknownCode && (
         <AssignBarcodeDialog open={assignOpen} onOpenChange={setAssignOpen} products={selectable} barcode={unknownCode} onAssign={handleAssign} />

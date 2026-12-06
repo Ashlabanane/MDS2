@@ -1,5 +1,5 @@
 import { toCsv } from "@/lib/csv";
-import type { BillingDocument, Client, Order, Product, StockMovement } from "@/lib/types";
+import { MOVEMENT_LABELS, type BillingDocument, type Client, type Order, type Product, type StockMovement } from "@/lib/types";
 import type { Executor } from "../db";
 import { listCatalog } from "./catalog";
 import { listClients } from "./clients";
@@ -48,7 +48,7 @@ export async function exportCsv(db: Executor, entity: string, q: URLSearchParams
           { header: "Nom", value: (o) => o.name },
           { header: "Demandeur", value: (o) => o.requester },
           { header: "Statut", value: (o) => o.status },
-          { header: "Date", value: (o) => date(o.date) },
+          { header: "Créée le", value: (o) => date(o.date) },
           { header: "Livrée le", value: (o) => date(o.deliveredAt) },
           { header: "Articles", value: (o) => o.items.length },
           { header: "Partielle", value: (o) => !!o.isPartial },
@@ -75,21 +75,12 @@ export async function exportCsv(db: Executor, entity: string, q: URLSearchParams
     }
     case "stock-movements": {
       const rows = await listStockMovements(db, { limit: 1000, productId: q.get("productId") ?? undefined });
-      const label: Record<string, string> = {
-        creation: "Création",
-        reception: "Réception",
-        reception_cancel: "Annulation réception",
-        delivery: "Livraison",
-        adjustment: "Ajustement",
-        inventory: "Inventaire",
-        alert_resolution: "Alerte de stock",
-      };
       return {
         filename: `mouvements-stock-${stamp()}.csv`,
         csv: toCsv<StockMovement>(rows, [
           { header: "Date", value: (m) => new Date(m.createdAt).toLocaleString("fr-FR") },
           { header: "Produit", value: (m) => m.productName },
-          { header: "Type", value: (m) => label[m.type] ?? m.type },
+          { header: "Type", value: (m) => MOVEMENT_LABELS[m.type] ?? m.type },
           { header: "Quantité", value: (m) => m.quantity },
           { header: "Stock avant", value: (m) => m.stockBefore },
           { header: "Stock après", value: (m) => m.stockAfter },
@@ -115,11 +106,30 @@ export async function exportCsv(db: Executor, entity: string, q: URLSearchParams
         ]),
       };
     }
+    case "purchase-prices":
     case "sales-by-product":
     case "sales-by-client": {
       const to = q.get("to") ? new Date(q.get("to")!) : new Date();
       const from = q.get("from") ? new Date(q.get("from")!) : new Date(to.getFullYear(), 0, 1);
       const report = await buildReport(db, from, to);
+      if (entity === "purchase-prices") {
+        const rows = report.purchases.bySupplier.flatMap((s) => s.products);
+        return {
+          filename: `achats-et-prix-${stamp()}.csv`,
+          csv: toCsv(rows, [
+            { header: "Fournisseur", value: (r) => r.supplierName },
+            { header: "Article", value: (r) => r.name },
+            { header: "Unités achetées", value: (r) => r.units },
+            { header: "Achats HT", value: (r) => r.totalHT },
+            { header: "PA avant la période", value: (r) => r.previousPrice ?? "" },
+            { header: "PA moyen période", value: (r) => r.avgPrice },
+            { header: "Évolution %", value: (r) => r.changePct ?? "" },
+            { header: "Impact HT", value: (r) => r.priceImpactHT },
+            { header: "PV actuel", value: (r) => r.sellingPrice ?? "" },
+            { header: "Marge actuelle %", value: (r) => r.margin ?? "" },
+          ]),
+        };
+      }
       if (entity === "sales-by-client") {
         return {
           filename: `ventes-par-client-${stamp()}.csv`,

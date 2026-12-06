@@ -1,10 +1,10 @@
 import { toast } from "@/hooks/use-toast";
 
 type ActionOptions = {
-  /** Message de succès (aucun toast si absent). */
-  success?: string;
   /** Titre du toast d'erreur. */
   error?: string;
+  /** Ne pas afficher « Hors ligne » quand l'action est mise en attente (le bandeau de connexion suffit). */
+  quietOffline?: boolean;
 };
 
 /**
@@ -15,10 +15,8 @@ export async function runAction<T>(fn: () => Promise<T>, options: ActionOptions 
   try {
     const result = await fn();
     const queued = (result as { queued?: boolean } | undefined)?.queued;
-    if (queued) {
+    if (queued && !options.quietOffline) {
       toast({ title: "Hors ligne", description: "Action enregistrée : elle sera envoyée au retour du réseau." });
-    } else if (options.success) {
-      toast({ title: options.success });
     }
     return result;
   } catch (error) {

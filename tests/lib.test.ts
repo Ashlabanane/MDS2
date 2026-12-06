@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { calculateMargin, clientUnitPrice, computeTotals, getPriceHT, lineTotalTTC, sellingPriceForMargin } from "@/lib/pricing";
 import { barcodeFormatFor, ean13CheckDigit, findProductByBarcode, isCartonBarcode, isValidEan13 } from "@/lib/barcode";
 import { toCsv } from "@/lib/csv";
-import { calculatePalletDistribution } from "@/lib/utils";
+import { planPallets } from "@/lib/pallets";
 import { withDefaults } from "@/lib/defaults";
 import type { Product } from "@/lib/types";
 
@@ -74,10 +74,50 @@ describe("export CSV", () => {
 describe("palettisation", () => {
   it("répartit sans dépasser une palette", () => {
     const p = product({ id: "x", itemsPerPallet: 10, weight: 1000 });
-    const { pallets, offPalletItems } = calculatePalletDistribution([{ productId: "x", productName: "X", originalQuantity: 25 }], [p], []);
+    const { pallets, unplaced } = planPallets([{ productId: "x", productName: "X", originalQuantity: 25 }], [p], []);
     expect(pallets).toHaveLength(3);
-    expect(pallets.reduce((n, pl) => n + pl.items[0].originalQuantity, 0)).toBe(25);
-    expect(offPalletItems).toHaveLength(0);
+    expect(pallets.reduce((n, pl) => n + pl.lines[0].quantity, 0)).toBe(25);
+    expect(unplaced).toHaveLength(0);
+  });
+
+  it("respecte le poids maximal, sépare les groupes d'emplacements et signale les données manquantes", () => {
+    const locations = [
+      { id: "frigo", name: "FRIGO", groups: ["Frigo"] },
+      { id: "bas", name: "CHAMBRE 1", groups: ["Bas"] },
+    ];
+    const lourd = product({ id: "riz", itemsPerPallet: 40, weight: 1000, isPack: true, packQuantity: 20, locationId: "bas" }); // 20 kg le carton
+    const frais = product({ id: "yaourt", itemsPerPallet: 100, weight: 100, locationId: "frigo" });
+    const verre = product({ id: "verre", itemsPerPallet: 100, weight: 500, fragile: true, locationId: "bas" });
+    const inconnu = product({ id: "sans", locationId: "bas" });
+    const { pallets, unplaced } = planPallets(
+      [
+        { productId: "verre", productName: "V", originalQuantity: 10 },
+        { productId: "riz", productName: "R", originalQuantity: 25 },
+        { productId: "yaourt", productName: "Y", originalQuantity: 5 },
+        { productId: "sans", productName: "S", originalQuantity: 1 },
+      ],
+      [lourd, frais, verre, inconnu],
+      locations,
+      300,
+    );
+    // 300 kg max : 15 cartons de riz par palette, le verre complète la seconde palette « Bas ».
+    const bas = pallets.filter((p) => p.groups.includes("Bas"));
+    const frigo = pallets.filter((p) => p.groups.includes("Frigo"));
+    expect(bas).toHaveLength(2);
+    expect(frigo).toHaveLength(1);
+    expect(frigo[0].lines.map((l) => l.product.id)).toEqual(["yaourt"]);
+    expect(pallets.every((p) => p.weight <= 300000)).toBe(true);
+    // Ordre de chargement : lourd en bas, fragile en dernier.
+    expect(bas[1].lines.map((l) => l.product.id)).toEqual(["riz", "verre"]);
+    expect(unplaced).toMatchObject([{ product: { id: "sans" }, missing: ["poids", "qté/palette"] }]);
+  });
+
+  it("une commande à l'unité d'un produit en pack ne compte qu'une fraction de carton", () => {
+    const p = product({ id: "b", itemsPerPallet: 10, weight: 100, isPack: true, packQuantity: 6 });
+    const { pallets } = planPallets([{ productId: "b", productName: "B", originalQuantity: 30, orderAsUnits: true }], [p], []);
+    expect(pallets).toHaveLength(1);
+    expect(pallets[0].volume).toBeCloseTo(0.5);
+    expect(pallets[0].weight).toBe(3000);
   });
 });
 

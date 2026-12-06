@@ -124,21 +124,19 @@ export default function BillingPage() {
   };
   const derive = async (doc: BillingDocument, target: DocumentType) => {
     const created = await runAction(() => api.post<BillingDocument>(`/api/documents/${doc.id}/derive`, { type: target }), {
-      success: `Brouillon de ${DOC_LABELS[target].singular} créé.`,
       error: "Création impossible",
     });
     if (created) open(created);
   };
   const importOrders = async (orderIds: string[]) => {
     const created = await runAction(() => api.post<BillingDocument>("/api/documents/from-orders", { orderIds, type: importType }), {
-      success: "Brouillon créé à partir des commandes.",
       error: "Import impossible",
     });
     setImportOpen(false);
     if (created) open(created);
   };
   const remove = async (doc: BillingDocument) => {
-    const ok = await runAction(() => api.del(`/api/documents/${doc.id}`), { success: "Brouillon supprimé.", error: "Suppression impossible" });
+    const ok = await runAction(() => api.del(`/api/documents/${doc.id}`), { error: "Suppression impossible" });
     setToDelete(null);
     if (ok) void documents.mutate();
   };

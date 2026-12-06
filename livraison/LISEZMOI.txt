@@ -1,0 +1,25 @@
+LE MONDE DES SAVEURS - Application de gestion
+=============================================
+
+PRÉREQUIS
+- Windows 10 ou 11
+- Node.js version 20 ou plus récente (LTS) : https://nodejs.org
+
+DÉMARRER
+1. Décompressez ce dossier où vous voulez (par ex. C:\MondeDesSaveurs).
+2. Double-cliquez sur « demarrer.bat ».
+3. Ouvrez http://localhost:3000 dans votre navigateur.
+   Depuis un autre appareil du même réseau : http://<adresse IP de ce PC>:3000
+
+PREMIÈRE CONNEXION
+Quatre comptes sont créés au premier démarrage : arul, magasin, depot, caucri.
+Changez leurs mots de passe tout de suite dans Paramètres > Utilisateurs.
+
+DONNÉES
+- Par défaut, la base est enregistrée dans le dossier « data » à côté de l'application.
+  Sauvegardez régulièrement ce dossier (application arrêtée).
+- Pour utiliser un serveur PostgreSQL, renseignez DATABASE_URL dans le fichier « .env »
+  (voir les explications dans « .env.example »).
+
+ARRÊTER
+Fermez la fenêtre noire « Le Monde des Saveurs - serveur ».

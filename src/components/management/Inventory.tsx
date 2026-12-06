@@ -130,7 +130,7 @@ export default function Inventory({ products, locations, suppliers, onUpdateProd
       const { downloadInventoryPdf } = await import("@/lib/pdf/inventory");
       await downloadInventoryPdf(productsToInclude, suppliers);
       return true;
-    }, { success: "Inventaire généré.", error: "Génération du PDF impossible" });
+    }, { error: "Génération du PDF impossible" });
     if (ok) setInventoriedItems(new Set());
   };
 

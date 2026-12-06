@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import type { Db } from "@/server/db";
-import { products, stockMovements } from "@/server/db/schema";
+import { products, receptions, stockMovements } from "@/server/db/schema";
 import { createCatalogItem, deleteCatalogItem, listCatalog, updateCatalogItem } from "@/server/services/catalog";
 import { createProduct, getProduct, listProducts, productStats, updateProduct } from "@/server/services/products";
 import { createReception, cancelReception, finalizeReception } from "@/server/services/receptions";
@@ -16,6 +16,7 @@ import {
 } from "@/server/services/documents";
 import { authenticate } from "@/server/services/users";
 import { buildReport } from "@/server/services/reports";
+import { addLot, deleteLot, quickStockMove, updateLot, updateMainLot } from "@/server/services/lots";
 import { buffer, createTestDb, depot, patron } from "./helpers";
 
 let db: Db;
@@ -92,6 +93,81 @@ describe("stock et réceptions", () => {
     });
     expect(priceChanges.map((c) => c.product.id)).toEqual([changed.id]);
     expect((await getProduct(db, changed.id)).purchasePrice).toBe(1.2);
+  });
+});
+
+describe("lots (DLC et emplacements multiples)", () => {
+  const lotsOf = async (id: string) => (await getProduct(db, id)).lots ?? [];
+
+  it("une réception avec une autre DLC crée un lot, la livraison sort la DLC la plus proche", async () => {
+    const p = await createProduct(db, patron, buffer(), { name: "Lait de coco", stock: 10, dlc: "2027-06-01T00:00:00.000Z" });
+    const { reception } = await createReception(db, patron, {
+      status: "En attente",
+      items: [{ productId: p.id, productName: "LAIT DE COCO", quantity: 4, dlc: "2027-02-01T00:00:00.000Z" }],
+    });
+    await finalizeReception(db, depot, buffer(), reception.id);
+    let product = await getProduct(db, p.id);
+    expect(product.stock).toBe(14);
+    expect(product.dlc).toBe("2027-06-01T00:00:00.000Z"); // le lot principal garde sa DLC
+    expect(product.lots).toMatchObject([{ quantity: 4, dlc: "2027-02-01T00:00:00.000Z" }]);
+
+    // Même DLC à la réception suivante : le lot existant est complété.
+    await addLot(db, patron, buffer(), p.id, { quantity: 1, dlc: "2027-02-01T00:00:00.000Z" });
+    expect(await lotsOf(p.id)).toMatchObject([{ quantity: 5 }]);
+
+    const order = await createOrder(db, patron, buffer(), { status: "Validé", items: [{ productId: p.id, originalQuantity: 6 }] });
+    await setOrderPrepared(db, order.id, p.id, true);
+    await deliverOrder(db, depot, buffer(), order.id);
+    product = await getProduct(db, p.id);
+    // 5 pris dans le lot du 01/02, 1 dans le lot principal.
+    expect(product.stock).toBe(9);
+    expect(product.lots ?? []).toEqual([]);
+    expect(product.dlc).toBe("2027-06-01T00:00:00.000Z");
+  });
+
+  it("le lot suivant devient le lot principal quand celui-ci est vide, emplacement compris", async () => {
+    const p = await createProduct(db, patron, buffer(), { name: "Riz basmati", stock: 2, dlc: "2027-01-01T00:00:00.000Z", locationId: "loc-a", aisle: "A" });
+    await addLot(db, patron, buffer(), p.id, { quantity: 8, dlc: "2027-09-01T00:00:00.000Z", locationId: "loc-b" });
+    expect(await lotsOf(p.id)).toMatchObject([{ quantity: 8, locationId: "loc-b" }]);
+    expect((await lotsOf(p.id))[0].aisle).toBeUndefined(); // autre lieu : la case du lot principal ne suit pas
+
+    await quickStockMove(db, depot, buffer(), { direction: "out", reason: "Magasin", items: [{ productId: p.id, quantity: 3 }] });
+    const product = await getProduct(db, p.id);
+    expect(product.stock).toBe(7);
+    expect(product.lots ?? []).toEqual([]);
+    expect(product).toMatchObject({ dlc: "2027-09-01T00:00:00.000Z", locationId: "loc-b" });
+    expect(product.aisle).toBeUndefined();
+  });
+
+  it("modifie, fusionne ou retire un lot avec un mouvement tracé", async () => {
+    const p = await createProduct(db, patron, buffer(), { name: "Pois chiches", stock: 5, dlc: "2027-01-01T00:00:00.000Z" });
+    await addLot(db, patron, buffer(), p.id, { quantity: 3, dlc: "2027-05-01T00:00:00.000Z" });
+    const [lot] = await lotsOf(p.id);
+    await updateLot(db, patron, buffer(), p.id, lot.id, { quantity: 6 });
+    expect(await stockOf(p.id)).toBe(11);
+    await updateMainLot(db, patron, buffer(), p.id, { quantity: 4 });
+    expect(await stockOf(p.id)).toBe(10);
+    expect(await lotsOf(p.id)).toMatchObject([{ quantity: 6 }]);
+    await deleteLot(db, patron, buffer(), p.id, lot.id, "merge");
+    expect(await stockOf(p.id)).toBe(10);
+    expect(await lotsOf(p.id)).toEqual([]);
+
+    await addLot(db, patron, buffer(), p.id, { quantity: 2, dlc: "2027-08-01T00:00:00.000Z" });
+    const [second] = await lotsOf(p.id);
+    await deleteLot(db, patron, buffer(), p.id, second.id, "remove");
+    expect(await stockOf(p.id)).toBe(10);
+    const moves = await db.select().from(stockMovements).where(eq(stockMovements.productId, p.id));
+    expect(moves.filter((m) => m.type === "lot").length).toBe(5);
+  });
+
+  it("entrée et sortie rapides : unités converties en packs, raison obligatoire pour une sortie", async () => {
+    const p = await createProduct(db, patron, buffer(), { name: "Sauce soja", stock: 4, isPack: true, packQuantity: 12 });
+    await quickStockMove(db, depot, buffer(), { direction: "in", items: [{ productId: p.id, quantity: 2 }] });
+    await quickStockMove(db, depot, buffer(), { direction: "out", reason: "Client particulier", note: "M. Martin", items: [{ productId: p.id, quantity: 6, asUnits: true }] });
+    expect(await stockOf(p.id)).toBeCloseTo(5.5);
+    await expect(quickStockMove(db, depot, buffer(), { direction: "out", items: [{ productId: p.id, quantity: 1 }] })).rejects.toThrow();
+    const moves = await db.select().from(stockMovements).where(eq(stockMovements.productId, p.id));
+    expect(moves.find((m) => m.type === "quick_out")).toMatchObject({ referenceLabel: "Sortie rapide – Client particulier", note: "M. Martin", quantity: -0.5 });
   });
 });
 
@@ -172,6 +248,26 @@ describe("facturation conforme", () => {
     expect(report.sales.invoices).toBe(2);
     expect(report.sales.creditNotes).toBe(1);
     expect(report.sales.totalHT).toBeCloseTo(20, 1);
+  });
+});
+
+describe("rapport achats par fournisseur", () => {
+  it("détaille les articles d'un fournisseur et chiffre l'impact des hausses de prix", async () => {
+    const supplier = await createCatalogItem(db, "suppliers", { name: "Grossiste Test" });
+    const p = await createProduct(db, patron, buffer(), { name: "Cumin", supplierId: supplier.id, purchasePrice: 2, isPack: true, packQuantity: 10 });
+    const receive = async (price: number, qty: number, at: Date) => {
+      const { reception } = await createReception(db, patron, { status: "En attente", items: [{ productId: p.id, productName: "CUMIN", quantity: qty, purchasePrice: price }] });
+      await finalizeReception(db, depot, buffer(), reception.id);
+      await db.update(receptions).set({ validatedAt: at }).where(eq(receptions.id, reception.id));
+    };
+    await receive(2, 1, new Date("2026-01-10"));
+    await receive(2.5, 2, new Date("2026-02-10"));
+    const report = await buildReport(db, new Date("2026-02-01"), new Date("2026-02-28T23:59:59"));
+    const line = report.purchases.priceChanges.find((c) => c.productId === p.id);
+    expect(line).toMatchObject({ previousPrice: 2, avgPrice: 2.5, changePct: 25, units: 20, totalHT: 50, priceImpactHT: 10, supplierName: "Grossiste Test" });
+    const sup = report.purchases.bySupplier.find((s) => s.supplierId === supplier.id);
+    expect(sup).toMatchObject({ receptions: 1, totalHT: 50, previousTotalHT: 20, priceImpactHT: 10 });
+    expect(sup?.products.map((x) => x.productId)).toEqual([p.id]);
   });
 });
 

@@ -3,7 +3,7 @@
 import { useDeferredValue, useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
 import Image from "next/image";
 import dynamic from "next/dynamic";
-import { Minus, Plus, Search, X } from "lucide-react";
+import { Check, Minus, Plus, Search, X } from "lucide-react";
 import type { Product } from "@/lib/types";
 import { findProductByBarcode } from "@/lib/barcode";
 import { createScanFilter, scanSignal } from "@/lib/scan";
@@ -28,11 +28,17 @@ export function QtyStepper({
   onChange,
   label,
   className,
+  autoFocus,
+  onConfirm,
 }: {
   value: number;
   onChange: (quantity: number) => void;
   label: string;
   className?: string;
+  /** Place le curseur dans le champ quantité (valeur sélectionnée, prête à être remplacée). */
+  autoFocus?: boolean;
+  /** Bouton ✓ (et touche Entrée) : valide la quantité puis rend la main à l'appelant (ex. retour à la recherche). */
+  onConfirm?: () => void;
 }) {
   // Saisie libre : un champ vide ou « 0 » en cours de frappe ne supprime pas la ligne avant la sortie du champ.
   const [draft, setDraft] = useState<string | null>(null);
@@ -60,13 +66,36 @@ export function QtyStepper({
           if (draft !== null) commit(draft === "" ? String(value) : draft);
           setDraft(null);
         }}
-        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+        autoFocus={autoFocus}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          e.currentTarget.blur();
+          onConfirm?.();
+        }}
         className="h-10 w-14 rounded-none border-x-0 px-1 text-center text-base tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         aria-label={`Quantité ${label}`}
       />
       <Button type="button" variant="outline" size="icon" className="h-10 w-10 rounded-l-none" onClick={() => onChange(value + 1)} aria-label={`Ajouter un ${label}`}>
         <Plus className="h-4 w-4" />
       </Button>
+      {onConfirm && (
+        <Button
+          type="button"
+          size="icon"
+          className="ml-2 h-10 w-10"
+          // mousedown avant le blur : la quantité en cours de frappe est d'abord enregistrée.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (draft !== null) commit(draft === "" ? String(value) : draft);
+            setDraft(null);
+            onConfirm();
+          }}
+          aria-label={`Valider la quantité ${label} et revenir à la recherche`}
+        >
+          <Check className="h-5 w-5" />
+        </Button>
+      )}
     </div>
   );
 }

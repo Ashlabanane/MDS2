@@ -8,7 +8,7 @@ import { useData } from "@/contexts/DataContext";
 import { api, fetcher } from "@/lib/api";
 import { runAction } from "@/lib/action";
 import { currentPushSubscription, disablePush, enablePush, pushSupported } from "@/lib/push";
-import { STAFF_ROLES, type AppSettings, type AppUser, type NotificationEvent, type StaffRole, type Tva } from "@/lib/types";
+import { STAFF_ROLES, type AppSettings, type AppUser, type Client, type NotificationEvent, type StaffRole, type Tva } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/alert-dialog";
 
 const ALL_VAT: Tva[] = ["5.5", "10", "20"];
+const AUTO_CAUCRI = "__auto__";
 const EVENT_LABELS: Record<NotificationEvent, string> = {
   pro_order_placed: "Nouvelle commande d'un client pro",
   order_submitted: "Commande interne à valider",
@@ -60,12 +61,11 @@ function AccountCard() {
     void currentPushSubscription().then((s) => setPushOn(!!s));
   }, []);
   const changePassword = async () => {
-    const ok = await runAction(() => api.post("/api/auth/password", { current, next }), { success: "Mot de passe modifié.", error: "Changement impossible" });
+    const ok = await runAction(() => api.post("/api/auth/password", { current, next }), { error: "Changement impossible" });
     if (ok) { setCurrent(""); setNext(""); }
   };
   const togglePush = async (on: boolean) => {
     const ok = await runAction(() => (on ? enablePush() : disablePush()).then(() => true), {
-      success: on ? "Notifications activées sur cet appareil." : "Notifications désactivées sur cet appareil.",
       error: "Notifications push indisponibles",
     });
     if (ok) setPushOn(on);
@@ -105,7 +105,6 @@ function UserDialog({ user, onClose, onSaved }: { user: AppUser | null; onClose:
   const save = async () => {
     const body = { ...form, password: form.password || undefined };
     const ok = await runAction(() => (user ? api.patch(`/api/users/${user.id}`, body) : api.post("/api/users", body)), {
-      success: user ? "Compte modifié." : "Compte créé.",
       error: "Enregistrement impossible",
     });
     if (ok) { onSaved(); onClose(); }
@@ -145,11 +144,11 @@ function UsersCard() {
   const { data: users, mutate } = useSWR<AppUser[]>("/api/users", fetcher);
   const [editing, setEditing] = useState<AppUser | null | "new">(null);
   const toggleActive = async (u: AppUser) => {
-    const ok = await runAction(() => api.patch(`/api/users/${u.id}`, { active: !u.active }), { success: u.active ? "Compte désactivé." : "Compte réactivé." });
+    const ok = await runAction(() => api.patch(`/api/users/${u.id}`, { active: !u.active }), {});
     if (ok) void mutate();
   };
   const remove = async (u: AppUser) => {
-    const ok = await runAction(() => api.del(`/api/users/${u.id}`), { success: "Compte supprimé." });
+    const ok = await runAction(() => api.del(`/api/users/${u.id}`), {});
     if (ok) void mutate();
   };
   return (
@@ -211,13 +210,14 @@ export default function SettingsPage() {
   const [saving, setSaving] = useState(false);
   useEffect(() => setForm(settings), [settings]);
   const isPatron = userRole === "Patron";
+  const { data: clientList } = useSWR<Client[]>(isPatron ? "/api/clients" : null, fetcher);
 
   const company = (k: keyof AppSettings["company"]) => ({
     id: `c-${k}`,
     value: form.company[k],
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, company: { ...form.company, [k]: e.target.value } }),
   });
-  const num = (k: "lowStockThreshold" | "dlcWarningDays" | "dlcCriticalDays" | "lowMarginThreshold" | "inactiveAfterDays" | "archiveAfterDays") => ({
+  const num = (k: "lowStockThreshold" | "dlcWarningDays" | "dlcCriticalDays" | "lowMarginThreshold" | "inactiveAfterDays" | "archiveAfterDays" | "palletMaxWeightKg") => ({
     id: `n-${k}`,
     type: "number",
     value: form[k],
@@ -226,7 +226,7 @@ export default function SettingsPage() {
 
   const save = async () => {
     setSaving(true);
-    const ok = await runAction(() => api.put("/api/settings", form), { success: "Paramètres enregistrés.", error: "Enregistrement impossible" });
+    const ok = await runAction(() => api.put("/api/settings", form), { error: "Enregistrement impossible" });
     setSaving(false);
     if (ok) void refresh.settings();
   };
@@ -318,6 +318,23 @@ export default function SettingsPage() {
                   <Field id="n-lowMarginThreshold" label="Marge faible (< %)"><Input {...num("lowMarginThreshold")} /></Field>
                   <Field id="n-inactiveAfterDays" label="Produit inactif après (jours)"><Input {...num("inactiveAfterDays")} /></Field>
                   <Field id="n-archiveAfterDays" label="Archiver les commandes après (jours)" hint="0 = pas d'archivage automatique."><Input {...num("archiveAfterDays")} /></Field>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader><CardTitle>Préparation et compte Caucri</CardTitle></CardHeader>
+                <CardContent className="grid gap-4 md:grid-cols-2">
+                  <Field id="n-palletMaxWeightKg" label="Poids maximal d'une palette (kg)" hint="Utilisé par le mode palette de la préparation.">
+                    <Input {...num("palletMaxWeightKg")} min={1} />
+                  </Field>
+                  <Field id="caucri-client" label="Client des bons de livraison Caucri" hint="Ses coordonnées remplissent le cadre client des PDF téléchargés par le compte Caucri.">
+                    <Select value={form.caucriClientId || AUTO_CAUCRI} onValueChange={(v) => setForm({ ...form, caucriClientId: v === AUTO_CAUCRI ? "" : v })}>
+                      <SelectTrigger id="caucri-client"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={AUTO_CAUCRI}>Automatique (client dont le nom contient « Caucri »)</SelectItem>
+                        {(clientList ?? []).map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </Field>
                 </CardContent>
               </Card>
               {saveBar}

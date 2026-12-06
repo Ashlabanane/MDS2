@@ -19,6 +19,8 @@ const schema = z
     lowMarginThreshold: z.number().optional(),
     inactiveAfterDays: z.number().int().min(1).optional(),
     archiveAfterDays: z.number().int().min(0).optional(),
+    palletMaxWeightKg: z.number().min(1).optional(),
+    caucriClientId: z.string().optional(),
     invoice: z.record(z.string(), z.unknown()).optional(),
     notifications: z.record(z.string(), z.unknown()).optional(),
   })

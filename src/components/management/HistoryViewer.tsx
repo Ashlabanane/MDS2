@@ -6,7 +6,7 @@ import useSWRInfinite from "swr/infinite";
 import useSWR from "swr";
 import { format } from "date-fns";
 import { ArrowDownRight, ArrowUpRight, CalendarClock, Download, Eye, FileDown, History, Loader2, Package, Warehouse } from "lucide-react";
-import type { ActivityEntry, Product, Reception, StockMovement } from "@/lib/types";
+import { MOVEMENT_LABELS, type ActivityEntry, type Product, type Reception, type StockMovement } from "@/lib/types";
 import { fetcher } from "@/lib/api";
 import { runAction } from "@/lib/action";
 import { Button } from "@/components/ui/button";
@@ -19,15 +19,6 @@ import { cn } from "@/lib/utils";
 
 const PAGE_SIZE = 100;
 
-const MOVEMENT_LABELS: Record<string, string> = {
-  creation: "Création",
-  reception: "Réception",
-  reception_cancel: "Annulation réception",
-  delivery: "Livraison",
-  adjustment: "Ajustement",
-  inventory: "Inventaire",
-  alert_resolution: "Alerte de stock",
-};
 
 /** Liste paginée « charger plus » sur /api/history. */
 function usePagedHistory<T extends { createdAt: string }>(kind: "movements" | "activity") {

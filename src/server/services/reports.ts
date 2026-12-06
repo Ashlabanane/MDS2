@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { getPriceHT, lineTotalTTC, lineUnits, round2 } from "@/lib/pricing";
 import type { Executor } from "../db";
 import { clients, documents, orders, products, receptions, suppliers } from "../db/schema";
@@ -17,9 +17,27 @@ export type ReportSummary = {
     byMonth: { month: string; totalHT: number }[];
     byClient: { clientId: string; clientName: string; documents: number; totalHT: number }[];
     byProduct: { productId: string; name: string; units: number; totalHT: number; costHT: number; marginHT: number }[];
+    /** Ventes regroupées par fournisseur principal du produit. */
+    bySupplier: { supplierId: string; name: string; products: number; units: number; totalHT: number; marginHT: number }[];
   };
   deliveries: { delivered: number; partial: number; valueTTC: number };
-  purchases: { totalHT: number; bySupplier: { supplierId: string; name: string; receptions: number; totalHT: number }[] };
+  purchases: {
+    totalHT: number;
+    /** Achats de la période précédente de même durée (comparaison). */
+    previousTotalHT: number;
+    bySupplier: {
+      supplierId: string;
+      name: string;
+      receptions: number;
+      totalHT: number;
+      previousTotalHT: number;
+      /** Surcoût dû aux hausses de prix sur la période (quantités de la période × écart de prix). */
+      priceImpactHT: number;
+      products: PurchasedProduct[];
+    }[];
+    /** Articles dont le prix d'achat a changé par rapport au dernier achat avant la période. */
+    priceChanges: PurchasedProduct[];
+  };
   stock: {
     valueHT: number;
     products: number;
@@ -33,6 +51,33 @@ export type ReportSummary = {
   };
 };
 
+export type PurchasedProduct = {
+  productId: string;
+  name: string;
+  supplierId: string;
+  supplierName: string;
+  /** Unités achetées sur la période. */
+  units: number;
+  totalHT: number;
+  /** Prix d'achat unitaire moyen sur la période. */
+  avgPrice: number;
+  firstPrice: number;
+  lastPrice: number;
+  /** Dernier prix payé avant la période (null si jamais acheté avant). */
+  previousPrice: number | null;
+  /** Variation du prix moyen de la période par rapport au prix de référence, en %. */
+  changePct: number | null;
+  /** Surcoût (ou économie si négatif) dû au changement de prix. */
+  priceImpactHT: number;
+  /** Prix de vente et marge actuels, pour voir si la hausse a été répercutée. */
+  sellingPrice: number | null;
+  margin: number | null;
+};
+
+const receptionDate = sql<Date>`coalesce(${receptions.validatedAt}, ${receptions.date})`;
+const deliveryDate = sql<Date>`coalesce(${orders.deliveredAt}, ${orders.date})`;
+const dateOf = (r: { validatedAt: Date | null; date: Date }) => r.validatedAt ?? r.date;
+
 const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 
 export async function buildReport(db: Executor, from: Date, to: Date): Promise<ReportSummary> {
@@ -44,11 +89,13 @@ export async function buildReport(db: Executor, from: Date, to: Date): Promise<R
     db.select().from(products),
     db.select({ id: clients.id, name: clients.name }).from(clients),
     db.select({ id: suppliers.id, name: suppliers.name }).from(suppliers),
-    db.select().from(receptions).where(and(eq(receptions.status, "Validé"), gte(receptions.date, from), lte(receptions.date, to))),
+    // Réceptions validées jusqu'à la fin de la période : la période elle-même et l'historique des prix.
+    db.select().from(receptions).where(and(eq(receptions.status, "Validé"), lte(receptionDate, to))),
+    // Une commande compte à sa date de livraison.
     db
       .select()
       .from(orders)
-      .where(and(eq(orders.status, "Livré"), gte(orders.date, from), lte(orders.date, to))),
+      .where(and(eq(orders.status, "Livré"), gte(deliveryDate, from), lte(deliveryDate, to))),
   ]);
 
   const productById = new Map(productRows.map((p) => [p.id, p]));
@@ -85,27 +132,87 @@ export async function buildReport(db: Executor, from: Date, to: Date): Promise<R
     }
   }
 
-  // ---- Achats (réceptions validées)
-  const bySupplier = new Map<string, { receptions: number; totalHT: number }>();
-  let purchasesHT = 0;
-  for (const reception of receptionRows) {
-    const touched = new Set<string>();
+  // ---- Achats (réceptions validées) et évolution des prix d'achat
+  const supplierName = new Map(supplierRows.map((s) => [s.id, s.name]));
+  const previousFrom = new Date(from.getTime() - (to.getTime() - from.getTime()));
+  type Purchase = { productId: string; supplierId: string; units: number; price: number; value: number; at: Date };
+  const purchases: Purchase[] = [];
+  const receptionSuppliers = new Map<string, Set<string>>();
+  for (const reception of [...receptionRows].sort((a, b) => dateOf(a).getTime() - dateOf(b).getTime())) {
+    const at = dateOf(reception);
     for (const item of reception.items) {
       const product = productById.get(item.productId);
-      const received = item.receivedQuantity ?? item.quantity;
-      const unitsPerStock = product?.isPack ? product.packQuantity ?? 1 : 1;
-      const value = received * unitsPerStock * (item.purchasePrice ?? product?.purchasePrice ?? 0);
-      const sid = product?.supplierId ?? "—";
-      const s = bySupplier.get(sid) ?? { receptions: 0, totalHT: 0 };
-      s.totalHT += value;
-      if (!touched.has(sid)) {
-        s.receptions += 1;
-        touched.add(sid);
-      }
-      bySupplier.set(sid, s);
-      purchasesHT += value;
+      const units = (item.receivedQuantity ?? item.quantity) * (product?.isPack ? product.packQuantity ?? 1 : 1);
+      const price = item.purchasePrice ?? product?.purchasePrice ?? 0;
+      const supplierId = product?.supplierId ?? "—";
+      purchases.push({ productId: item.productId, supplierId, units, price, value: units * price, at });
+      if (at >= from) receptionSuppliers.set(supplierId, (receptionSuppliers.get(supplierId) ?? new Set()).add(reception.id));
     }
   }
+  const inPeriod = purchases.filter((p) => p.at >= from);
+  const inPrevious = purchases.filter((p) => p.at >= previousFrom && p.at < from);
+  /** Dernier prix payé avant la période, par produit (les achats sont triés par date). */
+  const priceBefore = new Map<string, number>();
+  for (const p of purchases) if (p.at < from && p.price > 0) priceBefore.set(p.productId, p.price);
+
+  const purchasedProducts = new Map<string, PurchasedProduct & { pricedUnits: number }>();
+  for (const p of inPeriod) {
+    const product = productById.get(p.productId);
+    const entry = purchasedProducts.get(p.productId) ?? {
+      productId: p.productId,
+      name: (product?.name ?? "Produit supprimé").trim(),
+      supplierId: p.supplierId,
+      supplierName: supplierName.get(p.supplierId) ?? "Sans fournisseur",
+      units: 0,
+      totalHT: 0,
+      avgPrice: 0,
+      firstPrice: p.price,
+      lastPrice: p.price,
+      previousPrice: priceBefore.get(p.productId) ?? null,
+      changePct: null,
+      priceImpactHT: 0,
+      sellingPrice: product?.sellingPrice ?? null,
+      margin: product?.margin ?? null,
+      pricedUnits: 0,
+    };
+    entry.units += p.units;
+    entry.totalHT += p.value;
+    if (p.price > 0) {
+      entry.pricedUnits += p.units;
+      entry.lastPrice = p.price;
+    }
+    purchasedProducts.set(p.productId, entry);
+  }
+  const productList: PurchasedProduct[] = [];
+  for (const { pricedUnits, ...entry } of purchasedProducts.values()) {
+    entry.avgPrice = pricedUnits > 0 ? entry.totalHT / pricedUnits : 0;
+    // Jamais acheté avant la période : on compare au premier prix payé sur la période.
+    const reference = entry.previousPrice ?? (entry.firstPrice !== entry.lastPrice ? entry.firstPrice : null);
+    if (reference && reference > 0 && entry.avgPrice > 0) {
+      entry.changePct = round2(((entry.avgPrice - reference) / reference) * 100);
+      entry.priceImpactHT = round2(pricedUnits * (entry.avgPrice - reference));
+    }
+    entry.units = round2(entry.units);
+    entry.totalHT = round2(entry.totalHT);
+    entry.avgPrice = Math.round(entry.avgPrice * 1000) / 1000;
+    productList.push(entry);
+  }
+
+  const bySupplier = new Map<string, { totalHT: number; previousTotalHT: number; priceImpactHT: number; products: PurchasedProduct[] }>();
+  const supplierEntry = (id: string) => {
+    const entry = bySupplier.get(id) ?? { totalHT: 0, previousTotalHT: 0, priceImpactHT: 0, products: [] };
+    bySupplier.set(id, entry);
+    return entry;
+  };
+  for (const p of productList) {
+    const entry = supplierEntry(p.supplierId);
+    entry.totalHT += p.totalHT;
+    entry.priceImpactHT += p.priceImpactHT;
+    entry.products.push(p);
+  }
+  for (const p of inPrevious) supplierEntry(p.supplierId).previousTotalHT += p.value;
+  const purchasesHT = productList.reduce((n, p) => n + p.totalHT, 0);
+  const previousPurchasesHT = inPrevious.reduce((n, p) => n + p.value, 0);
 
   // ---- Livraisons
   let deliveredValue = 0;
@@ -147,7 +254,18 @@ export async function buildReport(db: Executor, from: Date, to: Date): Promise<R
   rotation.sort((a, b) => b.deliveredUnits - a.deliveredUnits);
   dormant.sort((a, b) => b.valueHT - a.valueHT);
 
-  const supplierName = new Map(supplierRows.map((s) => [s.id, s.name]));
+  // ---- Ventes par fournisseur
+  const salesBySupplier = new Map<string, { products: number; units: number; totalHT: number; marginHT: number }>();
+  for (const [productId, v] of byProduct) {
+    const sid = productById.get(productId)?.supplierId ?? "—";
+    const entry = salesBySupplier.get(sid) ?? { products: 0, units: 0, totalHT: 0, marginHT: 0 };
+    entry.products += 1;
+    entry.units += v.units;
+    entry.totalHT += v.totalHT;
+    entry.marginHT += v.totalHT - v.costHT;
+    salesBySupplier.set(sid, entry);
+  }
+
   return {
     from: from.toISOString(),
     to: to.toISOString(),
@@ -173,13 +291,33 @@ export async function buildReport(db: Executor, from: Date, to: Date): Promise<R
           marginHT: round2(v.totalHT - v.costHT),
         }))
         .sort((a, b) => b.totalHT - a.totalHT),
+      bySupplier: [...salesBySupplier.entries()]
+        .map(([supplierId, v]) => ({
+          supplierId,
+          name: supplierName.get(supplierId) ?? "Sans fournisseur",
+          products: v.products,
+          units: round2(v.units),
+          totalHT: round2(v.totalHT),
+          marginHT: round2(v.marginHT),
+        }))
+        .sort((a, b) => b.totalHT - a.totalHT),
     },
     deliveries: { delivered: orderRows.length, partial: orderRows.filter((o) => o.isPartial).length, valueTTC: round2(deliveredValue) },
     purchases: {
       totalHT: round2(purchasesHT),
+      previousTotalHT: round2(previousPurchasesHT),
       bySupplier: [...bySupplier.entries()]
-        .map(([supplierId, v]) => ({ supplierId, name: supplierName.get(supplierId) ?? "Sans fournisseur", receptions: v.receptions, totalHT: round2(v.totalHT) }))
+        .map(([supplierId, v]) => ({
+          supplierId,
+          name: supplierName.get(supplierId) ?? "Sans fournisseur",
+          receptions: receptionSuppliers.get(supplierId)?.size ?? 0,
+          totalHT: round2(v.totalHT),
+          previousTotalHT: round2(v.previousTotalHT),
+          priceImpactHT: round2(v.priceImpactHT),
+          products: v.products.sort((a, b) => b.totalHT - a.totalHT),
+        }))
         .sort((a, b) => b.totalHT - a.totalHT),
+      priceChanges: productList.filter((p) => p.changePct !== null && p.changePct !== 0).sort((a, b) => b.priceImpactHT - a.priceImpactHT),
     },
     stock: {
       valueHT: round2(stockValue),

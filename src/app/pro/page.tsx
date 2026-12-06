@@ -176,7 +176,7 @@ export default function ProCatalogPage() {
     void runAction(async () => {
       if (!added) throw new Error("Ces produits ne sont plus disponibles dans votre catalogue.");
       return true;
-    }, { success: `${added} produit(s) ajouté(s) au panier.` }).then((ok) => ok && router.push("/pro/cart"));
+    }, {}).then((ok) => ok && router.push("/pro/cart"));
   };
 
   const chips: { id: string | null; label: string; count?: number; icon?: typeof Star }[] = [

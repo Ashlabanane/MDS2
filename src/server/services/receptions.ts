@@ -7,7 +7,7 @@ import { products, receptions, stockMovements, suppliers } from "../db/schema";
 import { clean, conflict, notFound, type Actor } from "../http";
 import { logActivity } from "./activity";
 import type { NotificationBuffer } from "./notifications";
-import { applyStockChange } from "./stock";
+import { applyStockChange, type LotPlace } from "./stock";
 
 export const RECEPTION_STATUSES = ["Demande", "En attente", "Préparation", "Validé"] as const;
 
@@ -183,12 +183,13 @@ export async function finalizeReception(
     const finalItems: ReceptionItem[] = [];
     for (const item of items) {
       const received = item.receivedQuantity ?? item.quantity;
-      const extra: Partial<typeof products.$inferInsert> = {};
-      if (item.dlc) extra.dlc = item.dlc;
-      if (item.locationId) extra.locationId = item.locationId;
-      if (item.aisle) extra.aisle = item.aisle;
-      if (item.rack) extra.rack = item.rack;
-      if (item.height) extra.height = item.height;
+      // DLC / emplacement différents du stock en place : la marchandise reçue forme un lot à part.
+      const place: LotPlace = {};
+      if (item.dlc) place.dlc = item.dlc;
+      if (item.locationId) place.locationId = item.locationId;
+      if (item.aisle) place.aisle = item.aisle;
+      if (item.rack) place.rack = item.rack;
+      if (item.height) place.height = item.height;
       const [exists] = await tx.select({ id: products.id }).from(products).where(eq(products.id, item.productId));
       if (exists) {
         await applyStockChange(tx, actor, notify, {
@@ -198,7 +199,7 @@ export async function finalizeReception(
           referenceType: "reception",
           referenceId: id,
           referenceLabel: name,
-          extra,
+          lot: { place },
         });
       }
       finalItems.push({ ...item, receivedQuantity: received });

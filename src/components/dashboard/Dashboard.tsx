@@ -58,7 +58,7 @@ export default function Dashboard() {
     async (productData: ProductInput, newImage?: string, initialStock = 0): Promise<Product | undefined> => {
       const created = await runAction(
         () => api.post<Product>("/api/products", { ...productData, image: newImage ?? productData.image, stock: initialStock || productData.stock }),
-        { success: "Produit créé.", error: "Création du produit impossible" },
+        { error: "Création du produit impossible" },
       );
       if (created) await refresh.products();
       return created;
@@ -69,7 +69,6 @@ export default function Dashboard() {
   const handleUpdateProduct = useCallback(
     async (product: Product, newImage?: string, includeStock = false) => {
       const ok = await runAction(() => api.patch(`/api/products/${product.id}`, toProductPatch(product, includeStock, newImage)), {
-        success: "Produit enregistré.",
         error: "Enregistrement du produit impossible",
       });
       if (ok) await refresh.products();
@@ -81,7 +80,6 @@ export default function Dashboard() {
     async (productId: string, updates: Partial<Product> & { movementType?: "adjustment" | "inventory" }) => {
       const { id: _i, category: _c, subCategory: _s, updatedAt: _u, margin: _m, ...patch } = updates;
       const ok = await runAction(() => api.patch(`/api/products/${productId}`, patch, { queueIfOffline: true }), {
-        success: "Modifications enregistrées.",
         error: "Mise à jour impossible",
       });
       if (ok) await refresh.products();
@@ -96,7 +94,7 @@ export default function Dashboard() {
 
   const handleDeleteProduct = useCallback(
     async (productId: string) => {
-      const ok = await runAction(() => api.del(`/api/products/${productId}`), { success: "Produit supprimé.", error: "Suppression impossible" });
+      const ok = await runAction(() => api.del(`/api/products/${productId}`), { error: "Suppression impossible" });
       if (ok) await refresh.products();
     },
     [refresh],
@@ -105,7 +103,6 @@ export default function Dashboard() {
   const handleToggleProductStandby = useCallback(
     async (productId: string, isStandby: boolean) => {
       const ok = await runAction(() => api.patch(`/api/products/${productId}`, { isStandby }), {
-        success: isStandby ? "Produit mis en stand-by." : "Produit réactivé.",
       });
       if (ok) await refresh.products();
     },
@@ -115,7 +112,6 @@ export default function Dashboard() {
   const handleDemandProduct = useCallback(
     async (product: Product, quantity: number) => {
       const ok = await runAction(() => api.post(`/api/products/${product.id}/demand`, { quantity }), {
-        success: `${product.name.toUpperCase()} ajouté au bon de demande fournisseur.`,
         error: "Demande impossible",
       });
       if (ok) await refresh.receptions();
@@ -129,7 +125,7 @@ export default function Dashboard() {
       const payload = { items, status, ...(name ? { name } : {}) };
       const ok = await runAction(
         () => (orderToUpdate ? api.patch(`/api/orders/${orderToUpdate.id}`, payload) : api.post("/api/orders", payload)),
-        { success: status === "En attente" ? "Commande envoyée pour validation." : "Panier enregistré.", error: "Enregistrement de la commande impossible" },
+        { error: "Enregistrement de la commande impossible" },
       );
       if (ok) await refresh.orders();
     },
@@ -137,8 +133,8 @@ export default function Dashboard() {
   );
 
   const patchOrder = useCallback(
-    async (orderId: string, patch: Record<string, unknown>, success?: string) => {
-      const ok = await runAction(() => api.patch(`/api/orders/${orderId}`, patch), { success, error: "Mise à jour de la commande impossible" });
+    async (orderId: string, patch: Record<string, unknown>) => {
+      const ok = await runAction(() => api.patch(`/api/orders/${orderId}`, patch), { error: "Mise à jour de la commande impossible" });
       if (ok) await refresh.orders();
       return ok;
     },
@@ -146,27 +142,22 @@ export default function Dashboard() {
   );
 
   const handleStatusChange = useCallback(
-    (orderId: string, status: OrderStatus) => patchOrder(orderId, { status }, `Commande passée en « ${status} ».`),
+    (orderId: string, status: OrderStatus) => patchOrder(orderId, { status }),
     [patchOrder],
   );
   const handleUpdateOrderItems = useCallback((orderId: string, items: OrderItem[]) => patchOrder(orderId, { items }), [patchOrder]);
-  const handleUpdateOrderNote = useCallback((orderId: string, note: string) => patchOrder(orderId, { note }, "Note enregistrée."), [patchOrder]);
-  const handleUpdateOrderName = useCallback((orderId: string, name: string) => patchOrder(orderId, { name }, "Commande renommée."), [patchOrder]);
+  const handleUpdateOrderNote = useCallback((orderId: string, note: string) => patchOrder(orderId, { note }), [patchOrder]);
+  const handleUpdateOrderName = useCallback((orderId: string, name: string) => patchOrder(orderId, { name }), [patchOrder]);
   const handleAcknowledgePartial = useCallback((orderId: string) => patchOrder(orderId, { isAcknowledged: true }), [patchOrder]);
 
   const handleArchiveOldOrders = useCallback(async () => {
     const result = await runAction(() => api.post<{ archived: number }>("/api/orders/archive", {}), { error: "Archivage impossible" });
-    if (result) {
-      await runAction(async () => result, {
-        success: `${result.archived} commande(s) archivée(s). Elles restent consultables et comptent dans les statistiques.`,
-      });
-      await refresh.orders();
-    }
+    if (result) await refresh.orders();
   }, [refresh]);
 
   const handleDeleteOrder = useCallback(
     async (orderId: string) => {
-      const ok = await runAction(() => api.del(`/api/orders/${orderId}`), { success: "Commande supprimée.", error: "Suppression impossible" });
+      const ok = await runAction(() => api.del(`/api/orders/${orderId}`), { error: "Suppression impossible" });
       if (ok) await refresh.orders();
     },
     [refresh],
@@ -175,7 +166,6 @@ export default function Dashboard() {
   const handleAddToCart = useCallback(
     async (productId: string, quantity: number, orderAsUnits: boolean) => {
       const ok = await runAction(() => api.post("/api/orders/cart", { productId, quantity, orderAsUnits }), {
-        success: quantity > 0 ? "Panier mis à jour." : "Produit retiré du panier.",
         error: "Ajout au panier impossible",
       });
       if (ok) await refresh.orders();
@@ -186,7 +176,6 @@ export default function Dashboard() {
   const handleReportItem = useCallback(
     async (order: Order, item: OrderItem) => {
       const ok = await runAction(() => api.post(`/api/orders/${order.id}/report`, { productId: item.productId, orderAsUnits: item.orderAsUnits }), {
-        success: `${item.productName} reporté vers le panier.`,
       });
       if (ok) await refresh.orders();
     },
@@ -206,14 +195,13 @@ export default function Dashboard() {
     async (action: "add" | "delete" | "update" | "updateGroups", collection: CatalogCollection, payload: Record<string, unknown>) => {
       const base = collection === "clients" ? "/api/clients" : `/api/catalog/${collection}`;
       const { id, ...body } = payload as { id?: string } & Record<string, unknown>;
-      const labels = { add: "Ajouté.", update: "Enregistré.", updateGroups: "Groupes enregistrés.", delete: "Supprimé." };
       const ok = await runAction(
         () => {
           if (action === "add") return api.post(base, body);
           if (action === "delete") return api.del(`${base}/${id}`);
           return api.patch(`${base}/${id}`, body);
         },
-        { success: labels[action], error: "Opération impossible" },
+        { error: "Opération impossible" },
       );
       if (ok) await (collection === "clients" ? refresh.clients() : refresh.catalog());
       return ok;
@@ -230,7 +218,6 @@ export default function Dashboard() {
   const handlePriceValidation = useCallback(
     async (reception: Reception) => {
       const result = await runAction(() => api.post<PriceValidationResult>(`/api/receptions/${reception.id}/validate-prices`, {}), {
-        success: "Prix validés : réception prête à être préparée.",
         error: "Validation des prix impossible",
       });
       await downloadPriceChanges(result);
@@ -247,7 +234,7 @@ export default function Dashboard() {
           receptionToUpdate
             ? api.patch<PriceValidationResult>(`/api/receptions/${receptionToUpdate.id}`, payload)
             : api.post<PriceValidationResult>("/api/receptions", payload),
-        { success: "Réception enregistrée.", error: "Enregistrement de la réception impossible" },
+        { error: "Enregistrement de la réception impossible" },
       );
       await downloadPriceChanges(result);
       if (result) await refresh.receptions();
@@ -258,7 +245,6 @@ export default function Dashboard() {
   const handleFinalizeReception = useCallback(
     async (reception: Reception, items: ReceptionItem[]) => {
       const ok = await runAction(() => api.post(`/api/receptions/${reception.id}/finalize`, { items }), {
-        success: "Réception validée : stock mis à jour.",
         error: "Validation de la réception impossible",
       });
       if (ok) await refresh.receptions();
@@ -269,7 +255,6 @@ export default function Dashboard() {
   const handleCancelReception = useCallback(
     async (reception: Reception) => {
       const ok = await runAction(() => api.post(`/api/receptions/${reception.id}/cancel`, {}), {
-        success: "Réception annulée : stock rétabli.",
         error: "Annulation impossible",
       });
       if (ok) await refresh.receptions();
@@ -279,7 +264,7 @@ export default function Dashboard() {
 
   const handleReceptionStatusChange = useCallback(
     async (receptionId: string, status: ReceptionStatus) => {
-      const ok = await runAction(() => api.patch(`/api/receptions/${receptionId}`, { status }), { success: `Réception passée en « ${status} ».` });
+      const ok = await runAction(() => api.patch(`/api/receptions/${receptionId}`, { status }), {});
       if (ok) await refresh.receptions();
     },
     [refresh],
@@ -287,7 +272,7 @@ export default function Dashboard() {
 
   const handleDeleteReception = useCallback(
     async (receptionId: string) => {
-      const ok = await runAction(() => api.del(`/api/receptions/${receptionId}`), { success: "Réception supprimée.", error: "Suppression impossible" });
+      const ok = await runAction(() => api.del(`/api/receptions/${receptionId}`), { error: "Suppression impossible" });
       if (ok) await refresh.receptions();
     },
     [refresh],
@@ -297,7 +282,6 @@ export default function Dashboard() {
   const handleSaveStockAlert = useCallback(
     async (alert: Omit<StockAlert, "id" | "date" | "creator" | "status">, alertId?: string) => {
       const ok = await runAction(() => (alertId ? api.patch(`/api/stock-alerts/${alertId}`, alert) : api.post("/api/stock-alerts", alert)), {
-        success: "Alerte enregistrée.",
       });
       if (ok) await refresh.alerts();
     },
@@ -307,7 +291,6 @@ export default function Dashboard() {
   const handleResolveStockAlert = useCallback(
     async (alertId: string, items: { productId: string; stockMagasin: number; stockReserve: number }[]) => {
       const ok = await runAction(() => api.post(`/api/stock-alerts/${alertId}/resolve`, { items }), {
-        success: "Alerte clôturée, stocks mis à jour.",
         error: "Clôture impossible",
       });
       if (ok) await refresh.alerts();
@@ -317,7 +300,7 @@ export default function Dashboard() {
 
   const handleDeleteStockAlert = useCallback(
     async (alertId: string) => {
-      const ok = await runAction(() => api.del(`/api/stock-alerts/${alertId}`), { success: "Alerte supprimée." });
+      const ok = await runAction(() => api.del(`/api/stock-alerts/${alertId}`), {});
       if (ok) await refresh.alerts();
     },
     [refresh],
@@ -446,6 +429,7 @@ export default function Dashboard() {
             onAddProduct={handleAddProduct}
             onDemandProduct={handleDemandProduct}
             onAddToCart={handleAddToCart}
+            onStockMoved={refresh.receptions}
           />
           )}
         </TabsContent>

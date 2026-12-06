@@ -138,7 +138,7 @@ export default function PricingPage() {
     const allVisible = products.every((p) => visible.has(p.id));
     const ok = await runAction(
       () => api.patch(`/api/clients/${client.id}`, { customPrices, availableProductIds: allVisible ? null : [...visible] }),
-      { success: `Prix et catalogue de ${client.name} enregistrés.`, error: "Enregistrement impossible" },
+      { error: "Enregistrement impossible" },
     );
     setSaving(false);
     if (ok) {

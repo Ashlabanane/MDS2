@@ -14,7 +14,8 @@ export type ActivityType =
   | "reception"
   | "document"
   | "settings"
-  | "user";
+  | "user"
+  | "stock_update";
 
 export async function logActivity(
   db: Executor,

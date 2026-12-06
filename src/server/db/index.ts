@@ -18,7 +18,8 @@ async function openPostgres(url: string): Promise<Handle> {
   const { migrate } = await import("drizzle-orm/node-postgres/migrator");
   const pool = new Pool({
     connectionString: url,
-    max: Number(process.env.DATABASE_POOL_SIZE ?? 10),
+    // Sur Vercel, chaque instance de fonction a son propre pool : on reste petit (la base fait le reste via son pooler).
+    max: Number(process.env.DATABASE_POOL_SIZE ?? (process.env.VERCEL ? 3 : 10)),
     ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined,
   });
   const db = drizzle(pool, { schema });
@@ -39,6 +40,10 @@ async function openPglite(dataDir: string): Promise<Handle> {
 
 export async function openDatabase(options: { url?: string; dataDir?: string; seed?: boolean } = {}): Promise<Handle> {
   const url = options.url ?? process.env.DATABASE_URL;
+  // Hébergement sans disque persistant (Vercel) : PGlite perdrait les données à chaque redémarrage.
+  if (!url && process.env.VERCEL) {
+    throw new Error("DATABASE_URL manquant : reliez une base PostgreSQL (Neon) au projet Vercel.");
+  }
   const handle = url
     ? await openPostgres(url)
     : await openPglite(options.dataDir ?? process.env.PGLITE_DIR ?? path.join(process.cwd(), "data", "pglite"));

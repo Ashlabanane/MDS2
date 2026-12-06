@@ -144,7 +144,6 @@ export default function PriceTagGenerator({ products, isOpen, onOpenChange }: Pr
     try {
       const { downloadPriceTagsPdf } = await import("@/lib/pdf/labels");
       await downloadPriceTagsPdf(vignettes);
-      toast({ title: "PDF généré", description: "Codes-barres imprimés en EAN-13 quand le code est valide." });
     } catch (error) {
       toast({ variant: "destructive", title: "Génération du PDF impossible", description: error instanceof Error ? error.message : String(error) });
     } finally {

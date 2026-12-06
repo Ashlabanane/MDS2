@@ -8,6 +8,7 @@ import { clean, notFound, type Actor } from "../http";
 import { logActivity } from "./activity";
 import { storeDataUrlImage } from "./images";
 import type { NotificationBuffer } from "./notifications";
+import { lotsByProduct } from "./lots";
 import { applyStockChange } from "./stock";
 
 export const PLACEHOLDER_IMAGE = "/placeholder.svg";
@@ -79,14 +80,19 @@ async function categoryMap(db: Executor) {
 }
 
 export async function listProducts(db: Executor): Promise<Product[]> {
-  const [rows, cats] = await Promise.all([db.select().from(products).orderBy(asc(products.name)), categoryMap(db)]);
-  return rows.map((r) => toProduct(r, cats));
+  const [rows, cats, lots] = await Promise.all([db.select().from(products).orderBy(asc(products.name)), categoryMap(db), lotsByProduct(db)]);
+  return rows.map((r) => withLots(toProduct(r, cats), lots));
 }
 
 export async function getProduct(db: Executor, id: string): Promise<Product> {
   const [row] = await db.select().from(products).where(eq(products.id, id));
   if (!row) throw notFound("Produit introuvable.");
-  return toProduct(row, await categoryMap(db));
+  return withLots(toProduct(row, await categoryMap(db)), await lotsByProduct(db, [id]));
+}
+
+function withLots(product: Product, lots: Map<string, Product["lots"]>): Product {
+  const list = lots.get(product.id);
+  return list?.length ? { ...product, lots: list } : product;
 }
 
 /** Version du catalogue produits (sert d'ETag). */
@@ -217,17 +223,18 @@ export async function deleteProduct(db: Db, actor: Actor, id: string) {
   });
 }
 
-/** Dernière commande et unités livrées par produit, archives comprises. */
+/** Dernière commande (date de livraison si elle est livrée) et unités livrées par produit, archives comprises. */
 export async function productStats(db: Executor): Promise<ProductStats> {
   const [orderRows, productRows] = await Promise.all([
-    db.select({ items: orders.items, date: orders.date, status: orders.status }).from(orders),
+    db.select({ items: orders.items, date: orders.date, deliveredAt: orders.deliveredAt, status: orders.status }).from(orders),
     db.select({ id: products.id, isPack: products.isPack, packQuantity: products.packQuantity }).from(products),
   ]);
   const packs = new Map(productRows.map((p) => [p.id, p]));
   const lastOrderDates: Record<string, string> = {};
   const deliveredUnits: Record<string, number> = {};
   for (const order of orderRows) {
-    const iso = order.date.toISOString();
+    // Commande livrée : la date qui compte est celle de la livraison, pas celle de la saisie.
+    const iso = (order.status === "Livré" ? order.deliveredAt ?? order.date : order.date).toISOString();
     for (const item of order.items) {
       if (!lastOrderDates[item.productId] || lastOrderDates[item.productId] < iso) lastOrderDates[item.productId] = iso;
       if (order.status === "Livré") {

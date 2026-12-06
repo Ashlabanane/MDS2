@@ -24,6 +24,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   lowMarginThreshold: 20,
   inactiveAfterDays: 14,
   archiveAfterDays: 14,
+  palletMaxWeightKg: 700,
   invoice: {
     paymentTermsDays: 30,
     paymentTermsText: "Paiement à 30 jours date de facture.",

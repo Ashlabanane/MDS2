@@ -34,6 +34,9 @@ import { fr } from 'date-fns/locale';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
 import { Label } from "../ui/label";
 import {  normalizeString } from "@/lib/utils";
+import { nearestDlc } from "@/lib/lots";
+import LotManager from "./LotManager";
+import { useOptionalData } from "@/contexts/DataContext";
 import { useDebounce } from "@/hooks/use-debounce";
 import ProductDetailDialog from './ProductDetailDialog';
 import { useToast } from "@/hooks/use-toast";
@@ -171,7 +174,8 @@ export default function ProductList({
           return acc;
         }
         if (product.stock <= lowStockThreshold) acc.lowStock += 1;
-        if (product.dlc && product.stock > 0 && differenceInDays(parseISO(product.dlc), now) <= dlcWarningDays) acc.expiring += 1;
+        const dlc = nearestDlc(product);
+        if (dlc && product.stock > 0 && differenceInDays(parseISO(dlc), now) <= dlcWarningDays) acc.expiring += 1;
         return acc;
       },
       { total: products.length, lowStock: 0, expiring: 0, standby: 0 }
@@ -204,17 +208,14 @@ export default function ProductList({
     }
 
     if (viewMode === 'dlc') {
+      // Avec plusieurs lots, c'est la DLC la plus proche qui compte.
       const filtered = activeProducts.filter(product => {
-        if (!product.dlc || product.stock <= 0) return false;
-        const daysRemaining = differenceInDays(parseISO(product.dlc), new Date());
-        return daysRemaining <= dlcWarningDays;
+        const dlc = nearestDlc(product);
+        if (!dlc || product.stock <= 0) return false;
+        return differenceInDays(parseISO(dlc), new Date()) <= dlcWarningDays;
       });
 
-      return filtered.sort(
-        (a, b) =>
-          differenceInDays(parseISO(a.dlc!), new Date()) -
-          differenceInDays(parseISO(b.dlc!), new Date())
-      );
+      return filtered.sort((a, b) => nearestDlc(a)!.localeCompare(nearestDlc(b)!));
     }
 
     if (viewMode === 'margin') {
@@ -370,6 +371,7 @@ export default function ProductList({
     setProductToEdit(null);
   };
 
+  const dataContext = useOptionalData();
   const selectedLocationForEdit = useMemo(() => locations.find(l => l.id === editData.location), [locations, editData.location]);
 
   const aislesForEdit = useMemo(() => {
@@ -564,6 +566,8 @@ export default function ProductList({
       const unitQty = cartEntry?.unit ?? 0;
       const cardClasses = `flex flex-col gap-2 p-2 rounded-md transition-colors border ${product.isStandby ? 'bg-amber-50/60 border-amber-300 opacity-80' : 'bg-background'}`;
       const lastOrderDate = productLastOrderDates.get(product.id);
+      const dlc = nearestDlc(product);
+      const lotCount = product.lots?.length ?? 0;
 
       return (
           <div key={product.id} className={cardClasses}>
@@ -594,10 +598,15 @@ export default function ProductList({
                         <Badge variant={product.stock > 0 ? "secondary" : "destructive"}>
                            Stock: {stockValue} {product.isPack ? 'packs' : ''}
                         </Badge>
-                        {product.dlc && (
-                             <Badge variant="outline" className={getDlcBadgeClass(product.dlc)}>
-                                DLC: {format(parseISO(product.dlc), 'dd/MM/yyyy')}
-                                {viewMode === 'dlc' && ` (${differenceInDays(parseISO(product.dlc), new Date())}j)`}
+                        {dlc && (
+                             <Badge variant="outline" className={getDlcBadgeClass(dlc)}>
+                                DLC: {format(parseISO(dlc), 'dd/MM/yyyy')}
+                                {viewMode === 'dlc' && ` (${differenceInDays(parseISO(dlc), new Date())}j)`}
+                            </Badge>
+                        )}
+                        {lotCount > 0 && (
+                            <Badge variant="outline" title="Stock réparti en plusieurs lots (DLC ou emplacements différents)">
+                                {lotCount + 1} lots
                             </Badge>
                         )}
                         {viewMode === 'margin' && margin !== undefined && (
@@ -608,7 +617,7 @@ export default function ProductList({
                         {viewMode === 'inactive' && (
                             <Badge variant="outline">
                                 {lastOrderDate 
-                                    ? `Dern. cmd: il y a ${formatDistanceToNow(parseISO(lastOrderDate), { addSuffix: false, locale: fr })}`
+                                    ? `Dern. cmd/livr. : il y a ${formatDistanceToNow(parseISO(lastOrderDate), { addSuffix: false, locale: fr })}`
                                     : 'Jamais commandé'
                                 }
                             </Badge>
@@ -1062,13 +1071,16 @@ export default function ProductList({
       />
       
       <Dialog open={!!locationEditProduct} onOpenChange={handleLocationEditOpenChange}>
-        <DialogContent>
+        <DialogContent className="max-h-[100dvh] overflow-y-auto">
             <DialogHeader>
                 <DialogTitle>Gérer {locationEditProduct?.name.toUpperCase()}</DialogTitle>
+                {!!locationEditProduct?.lots?.length && (
+                  <DialogDescription>Stock réparti en plusieurs lots : les champs ci-dessous décrivent le lot principal, le stock est le total.</DialogDescription>
+                )}
             </DialogHeader>
             <div className="py-4 space-y-4">
                  <div>
-                    <Label>Localisation</Label>
+                    <Label>{locationEditProduct?.lots?.length ? "Localisation du lot principal" : "Localisation"}</Label>
                     <Select onValueChange={(value) => setEditData(d => ({...d, location: value, aisle: '', rack: undefined, height: undefined}))} value={editData.location}>
                         <SelectTrigger>
                             <SelectValue placeholder="Choisir une nouvelle localisation" />
@@ -1114,13 +1126,24 @@ export default function ProductList({
                     </div>
                  )}
                  <div>
-                    <Label>Stock</Label>
+                    <Label>{locationEditProduct?.lots?.length ? "Stock total (tous lots)" : "Stock"}</Label>
                     <Input type="number" step="any" value={editData.stock} onChange={(e) => setEditData(d => ({...d, stock: e.target.value}))}/>
                  </div>
                  <div>
                     <Label>DLC</Label>
                     <DlcPicker value={editData.dlc} onChange={(date) => setEditData(d => ({...d, dlc: date}))} disabled={false} />
                  </div>
+                 {locationEditProduct && (
+                   <LotManager
+                     product={locationEditProduct}
+                     locations={locations}
+                     onChanged={(updated) => {
+                       // Le lot principal a pu changer (DLC, emplacement, stock) : on repart de la fiche à jour.
+                       handleLocationEdit(updated);
+                       void dataContext?.refresh.products();
+                     }}
+                   />
+                 )}
             </div>
             <DialogFooter className="justify-between">
                 <div>

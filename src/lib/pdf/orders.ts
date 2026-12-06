@@ -31,7 +31,13 @@ export async function downloadOrderPdf(options: {
   doc.text(`${title} – ${orderTitle(order)}`, MARGIN, 64);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(9);
-  doc.text(`Date : ${frDate(kind === "livraison" ? order.deliveredAt ?? order.date : order.date)}`, MARGIN, 71);
+  // Commande livrée : la date du document est celle de la livraison.
+  const delivered = order.status === "Livré" && order.deliveredAt;
+  doc.text(
+    delivered && kind !== "devis" ? `Livrée le : ${frDate(order.deliveredAt)}` : `Date : ${frDate(kind === "livraison" ? order.deliveredAt ?? order.date : order.date)}`,
+    MARGIN,
+    71,
+  );
   if (order.requestedDeliveryDate) doc.text(`Livraison souhaitée : ${frDate(order.requestedDeliveryDate)}`, MARGIN, 76);
 
   const lines = items
@@ -94,7 +100,7 @@ export async function downloadOrdersSummaryPdf(orders: Order[], title: string, s
   let y = 24;
   for (const order of orders) {
     doc.setFontSize(10);
-    doc.text(`${orderTitle(order)} – ${frDate(order.date)}`, MARGIN, y);
+    doc.text(`${orderTitle(order)} – ${order.status === "Livré" && order.deliveredAt ? `livrée le ${frDate(order.deliveredAt)}` : frDate(order.date)}`, MARGIN, y);
     y = table({ startY: y + 2, head: [["Produit", "Quantité"]], body: order.items.map((i) => [i.productName.toUpperCase(), String(i.deliveredQuantity ?? i.originalQuantity)]) }) + 8;
   }
   finishPages(doc);
