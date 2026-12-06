@@ -106,6 +106,23 @@ export async function exportCsv(db: Executor, entity: string, q: URLSearchParams
         ]),
       };
     }
+    case "stock-value": {
+      const report = await buildReport(db, new Date(), new Date());
+      return {
+        filename: `valeur-stock-${stamp()}.csv`,
+        csv: toCsv(report.stock.valuation, [
+          { header: "Produit", value: (r) => r.name },
+          { header: "Fournisseur", value: (r) => r.supplierName },
+          { header: "Catégorie", value: (r) => r.categoryName },
+          { header: "Emplacement", value: (r) => r.locationName },
+          { header: "Stock", value: (r) => r.stock },
+          { header: "Unités", value: (r) => r.stockUnits },
+          { header: "PA unitaire HT", value: (r) => r.purchasePrice ?? "" },
+          { header: "Valeur HT", value: (r) => r.valueHT },
+          { header: "Valeur au prix de vente HT", value: (r) => r.saleValueHT },
+        ]),
+      };
+    }
     case "purchase-prices":
     case "sales-by-product":
     case "sales-by-client": {

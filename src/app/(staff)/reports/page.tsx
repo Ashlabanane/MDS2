@@ -9,7 +9,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { fetcher } from "@/lib/api";
 import { formatEuro } from "@/lib/pricing";
 import { normalizeString, cn } from "@/lib/utils";
-import type { PurchasedProduct, ReportSummary } from "@/server/services/reports";
+import type { PurchasedProduct, ReportSummary, StockValuationLine } from "@/server/services/reports";
 import MonthlyColumns from "@/components/reports/MonthlyColumns";
 import FullPageLoader from "@/components/layout/FullPageLoader";
 import { Button } from "@/components/ui/button";
@@ -204,6 +204,55 @@ function purchaseColumns(withSupplier: boolean): Column<PurchasedProduct>[] {
   ];
 }
 
+type StockGroup = "product" | "supplier" | "category" | "location";
+const STOCK_GROUP_LABELS: Record<StockGroup, string> = { product: "Produit", supplier: "Fournisseur", category: "Catégorie", location: "Emplacement" };
+type StockGroupRow = { key: string; label: string; products: StockValuationLine[]; valueHT: number; saleValueHT: number; units: number };
+
+/** Regroupe le détail de la valeur du stock par fournisseur, catégorie ou emplacement. */
+function groupValuation(lines: StockValuationLine[], by: StockGroup): StockGroupRow[] {
+  if (by === "product") return [];
+  const map = new Map<string, StockGroupRow>();
+  for (const line of lines) {
+    const label = by === "supplier" ? line.supplierName : by === "category" ? line.categoryName : line.locationName;
+    const row = map.get(label) ?? { key: label, label, products: [], valueHT: 0, saleValueHT: 0, units: 0 };
+    row.products.push(line);
+    row.valueHT += line.valueHT;
+    row.saleValueHT += line.saleValueHT;
+    row.units += line.stockUnits;
+    map.set(label, row);
+  }
+  return [...map.values()];
+}
+
+/** Colonnes du détail produit de la valeur du stock. */
+function valuationColumns(total: number): Column<StockValuationLine>[] {
+  return [
+    { key: "name", label: "Produit", value: (l) => l.name },
+    { key: "supplier", label: "Fournisseur", value: (l) => l.supplierName },
+    { key: "category", label: "Catégorie", value: (l) => l.categoryName },
+    { key: "location", label: "Emplacement", value: (l) => l.locationName },
+    { key: "stock", label: "Stock", right: true, value: (l) => l.stock, render: (l) => `${l.stock}${l.isPack ? " pack(s)" : ""}` },
+    { key: "units", label: "Unités", right: true, value: (l) => l.stockUnits },
+    { key: "pa", label: "PA unitaire", right: true, value: (l) => l.purchasePrice, render: (l) => (l.purchasePrice ? price(l.purchasePrice) : <span className="font-semibold text-amber-700">manquant</span>) },
+    { key: "value", label: "Valeur HT", right: true, value: (l) => l.valueHT, render: (l) => formatEuro(l.valueHT) },
+    { key: "share", label: "Part", right: true, value: (l) => l.valueHT, render: (l) => (total ? `${((l.valueHT / total) * 100).toFixed(1).replace(".", ",")} %` : "—") },
+    { key: "sale", label: "Valeur vente HT", right: true, value: (l) => l.saleValueHT, render: (l) => formatEuro(l.saleValueHT) },
+  ];
+}
+
+function StockGroupSelect({ value, onChange }: { value: StockGroup; onChange: (value: StockGroup) => void }) {
+  return (
+    <Select value={value} onValueChange={(v) => onChange(v as StockGroup)}>
+      <SelectTrigger className="h-9 w-56" aria-label="Regrouper la valeur du stock"><SelectValue /></SelectTrigger>
+      <SelectContent>
+        {(Object.keys(STOCK_GROUP_LABELS) as StockGroup[]).map((k) => (
+          <SelectItem key={k} value={k}>{k === "product" ? "Détail par produit" : `Par ${STOCK_GROUP_LABELS[k].toLowerCase()}`}</SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 export default function ReportsPage() {
   const { userRole } = useAuth();
   const [preset, setPreset] = useState<Preset>("month");
@@ -213,6 +262,9 @@ export default function ReportsPage() {
   const period = useMemo(() => periodFor(preset, custom), [preset, custom]);
   const query = `from=${encodeURIComponent(period.from.toISOString())}&to=${encodeURIComponent(period.to.toISOString())}`;
   const { data: report, isLoading, error } = useSWR<ReportSummary>(userRole === "Patron" ? `/api/reports?${query}` : null, fetcher, { keepPreviousData: true });
+
+  const [stockGroup, setStockGroup] = useState<StockGroup>("product");
+  const stockGroups = useMemo(() => groupValuation(report?.stock.valuation ?? [], stockGroup), [report, stockGroup]);
 
   const priceRows = useMemo(
     () =>
@@ -288,7 +340,12 @@ export default function ReportsPage() {
               value={formatEuro(increaseImpact)}
               hint={`${increases.length} article${increases.length > 1 ? "s" : ""} plus cher${increases.length > 1 ? "s" : ""} qu'avant`}
             />
-            <Stat icon={Boxes} label="Valeur du stock HT" value={formatEuro(report.stock.valueHT)} hint={`${report.stock.products} produits`} />
+            <Stat
+              icon={Boxes}
+              label="Valeur du stock HT"
+              value={formatEuro(report.stock.valueHT)}
+              hint={`${report.stock.valuation.length} produits en stock · ${formatEuro(report.stock.saleValueHT)} au prix de vente`}
+            />
             <Stat icon={Truck} label="Commandes livrées" value={String(report.deliveries.delivered)} hint={`dont ${report.deliveries.partial} partielle(s) – ${formatEuro(report.deliveries.valueTTC)} TTC`} />
             <Stat icon={AlertTriangle} label="Produits en rupture" value={String(report.stock.outOfStock)} hint="stock ≤ 0" />
           </div>
@@ -303,6 +360,7 @@ export default function ReportsPage() {
 
           <Tabs defaultValue="purchases">
             <TabsList className="flex h-auto flex-wrap">
+              <TabsTrigger value="stockValue">Valeur du stock</TabsTrigger>
               <TabsTrigger value="purchases">Achats par fournisseur</TabsTrigger>
               <TabsTrigger value="prices">Hausses de prix</TabsTrigger>
               <TabsTrigger value="clients">Ventes par client</TabsTrigger>
@@ -311,6 +369,64 @@ export default function ReportsPage() {
               <TabsTrigger value="rotation">Rotation du stock</TabsTrigger>
               <TabsTrigger value="exports">Exports</TabsTrigger>
             </TabsList>
+
+            <TabsContent value="stockValue" className="mt-4 space-y-2">
+              <p className="text-sm text-muted-foreground">
+                Stock actuel (à date, indépendant de la période), valorisé au prix d&apos;achat HT : {formatEuro(report.stock.valueHT)} pour{" "}
+                {report.stock.valuation.length} produits, {formatEuro(report.stock.saleValueHT)} au prix de vente HT. Les produits en stand-by et les stocks
+                négatifs ne sont pas comptés.
+                {report.stock.missingPurchasePrice > 0 && (
+                  <span className="font-medium text-amber-700">
+                    {" "}
+                    {report.stock.missingPurchasePrice} produit{report.stock.missingPurchasePrice > 1 ? "s" : ""} en stock sans prix d&apos;achat : valeur comptée à 0 €.
+                  </span>
+                )}
+              </p>
+              {stockGroup === "product" ? (
+                <SortTable
+                  rows={report.stock.valuation}
+                  rowKey={(l) => l.productId}
+                  searchOn={(l) => `${l.name} ${l.supplierName} ${l.categoryName} ${l.locationName}`}
+                  initialSort={{ key: "value", desc: true }}
+                  empty="Aucun produit en stock."
+                  columns={valuationColumns(report.stock.valueHT)}
+                  toolbar={<StockGroupSelect value={stockGroup} onChange={setStockGroup} />}
+                />
+              ) : (
+                <SortTable
+                  rows={stockGroups}
+                  rowKey={(g) => g.key}
+                  searchOn={(g) => g.label}
+                  initialSort={{ key: "value", desc: true }}
+                  empty="Aucun produit en stock."
+                  toolbar={<StockGroupSelect value={stockGroup} onChange={setStockGroup} />}
+                  columns={[
+                    { key: "label", label: STOCK_GROUP_LABELS[stockGroup], value: (g) => g.label },
+                    { key: "products", label: "Produits", right: true, value: (g) => g.products.length },
+                    { key: "units", label: "Unités", right: true, value: (g) => Math.round(g.units * 100) / 100 },
+                    { key: "value", label: "Valeur HT", right: true, value: (g) => g.valueHT, render: (g) => formatEuro(g.valueHT) },
+                    {
+                      key: "share",
+                      label: "Part",
+                      right: true,
+                      value: (g) => g.valueHT,
+                      render: (g) => (report.stock.valueHT ? `${((g.valueHT / report.stock.valueHT) * 100).toFixed(1).replace(".", ",")} %` : "—"),
+                    },
+                    { key: "sale", label: "Valeur vente HT", right: true, value: (g) => g.saleValueHT, render: (g) => formatEuro(g.saleValueHT) },
+                  ]}
+                  detail={(g) => (
+                    <SortTable
+                      rows={g.products}
+                      rowKey={(l) => l.productId}
+                      searchOn={(l) => l.name}
+                      initialSort={{ key: "value", desc: true }}
+                      empty="Aucun produit."
+                      columns={valuationColumns(report.stock.valueHT)}
+                    />
+                  )}
+                />
+              )}
+            </TabsContent>
 
             <TabsContent value="purchases" className="mt-4 space-y-2">
               <p className="text-sm text-muted-foreground">
@@ -483,6 +599,7 @@ export default function ReportsPage() {
                   { href: `/api/export/sales-by-client?${query}`, label: "Ventes par client (période)" },
                   { href: `/api/export/sales-by-product?${query}`, label: "Ventes par produit (période)" },
                   { href: `/api/export/purchase-prices?${query}`, label: "Achats et évolution des prix (période)" },
+                  { href: "/api/export/stock-value", label: "Valeur du stock (détail par produit)" },
                   { href: "/api/export/documents", label: "Factures, avoirs, devis, BL" },
                   { href: "/api/export/products", label: "Catalogue produits" },
                   { href: "/api/export/orders", label: "Commandes (archives comprises)" },

@@ -1,7 +1,7 @@
 import { and, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import { getPriceHT, lineTotalTTC, lineUnits, round2 } from "@/lib/pricing";
 import type { Executor } from "../db";
-import { clients, documents, orders, products, receptions, suppliers } from "../db/schema";
+import { categories, clients, documents, locations, orders, products, receptions, suppliers } from "../db/schema";
 
 export type ReportSummary = {
   from: string;
@@ -48,7 +48,30 @@ export type ReportSummary = {
     dormant: { productId: string; name: string; stockUnits: number; valueHT: number }[];
     dormantCount: number;
     dormantValueHT: number;
+    /** Détail de la valeur du stock : chaque produit en stock (hors stand-by), à date. */
+    valuation: StockValuationLine[];
+    /** Valeur du stock au prix de vente HT (ce que rapporterait sa vente). */
+    saleValueHT: number;
+    /** Produits en stock sans prix d'achat : leur valeur est comptée à 0. */
+    missingPurchasePrice: number;
   };
+};
+
+export type StockValuationLine = {
+  productId: string;
+  name: string;
+  supplierId: string;
+  supplierName: string;
+  categoryName: string;
+  locationName: string;
+  /** Stock tel que saisi (packs pour un produit en pack). */
+  stock: number;
+  isPack: boolean;
+  /** Stock converti en unités. */
+  stockUnits: number;
+  purchasePrice: number | null;
+  valueHT: number;
+  saleValueHT: number;
 };
 
 export type PurchasedProduct = {
@@ -81,7 +104,7 @@ const dateOf = (r: { validatedAt: Date | null; date: Date }) => r.validatedAt ??
 const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 
 export async function buildReport(db: Executor, from: Date, to: Date): Promise<ReportSummary> {
-  const [docRows, productRows, clientRows, supplierRows, receptionRows, orderRows] = await Promise.all([
+  const [docRows, productRows, clientRows, supplierRows, receptionRows, orderRows, categoryRows, locationRows] = await Promise.all([
     db
       .select()
       .from(documents)
@@ -96,6 +119,8 @@ export async function buildReport(db: Executor, from: Date, to: Date): Promise<R
       .select()
       .from(orders)
       .where(and(eq(orders.status, "Livré"), gte(deliveryDate, from), lte(deliveryDate, to))),
+    db.select({ id: categories.id, name: categories.name }).from(categories),
+    db.select({ id: locations.id, name: locations.name }).from(locations),
   ]);
 
   const productById = new Map(productRows.map((p) => [p.id, p]));
@@ -233,11 +258,36 @@ export async function buildReport(db: Executor, from: Date, to: Date): Promise<R
   let outOfStock = 0;
   const rotation: ReportSummary["stock"]["topRotation"] = [];
   const dormant: ReportSummary["stock"]["dormant"] = [];
+  const categoryName = new Map(categoryRows.map((c) => [c.id, c.name]));
+  const locationName = new Map(locationRows.map((l) => [l.id, l.name]));
+  const valuation: StockValuationLine[] = [];
+  let saleValue = 0;
+  let missingPurchasePrice = 0;
   for (const p of productRows) {
     if (p.isStandby) continue;
-    const stockUnits = Math.max(0, p.stock) * (p.isPack ? p.packQuantity ?? 1 : 1);
+    // Arrondi : les sorties à l'unité d'un produit en pack laissent des fractions de pack (536,9999…).
+    const stockUnits = round2(Math.max(0, p.stock) * (p.isPack ? p.packQuantity ?? 1 : 1));
     stockValue += stockUnits * (p.purchasePrice ?? 0);
     if (p.stock <= 0) outOfStock += 1;
+    if (stockUnits > 0) {
+      const lineSale = stockUnits * getPriceHT(p.sellingPrice, p.tva);
+      saleValue += lineSale;
+      if (!p.purchasePrice) missingPurchasePrice += 1;
+      valuation.push({
+        productId: p.id,
+        name: p.name.trim(),
+        supplierId: p.supplierId ?? "—",
+        supplierName: (p.supplierId && supplierName.get(p.supplierId)) || "Sans fournisseur",
+        categoryName: (p.categoryId && categoryName.get(p.categoryId)) || "Sans catégorie",
+        locationName: (p.locationId && locationName.get(p.locationId)) || "Non classé",
+        stock: round2(p.stock),
+        isPack: p.isPack,
+        stockUnits,
+        purchasePrice: p.purchasePrice ?? null,
+        valueHT: round2(stockUnits * (p.purchasePrice ?? 0)),
+        saleValueHT: round2(lineSale),
+      });
+    }
     const delivered = deliveredUnits.get(p.id) ?? 0;
     if (delivered === 0) {
       if (stockUnits > 0) dormant.push({ productId: p.id, name: p.name.trim(), stockUnits, valueHT: round2(stockUnits * (p.purchasePrice ?? 0)) });
@@ -327,6 +377,9 @@ export async function buildReport(db: Executor, from: Date, to: Date): Promise<R
       dormant: dormant.slice(0, 200),
       dormantCount: dormant.length,
       dormantValueHT: round2(dormant.reduce((n, d) => n + d.valueHT, 0)),
+      valuation: valuation.sort((a, b) => b.valueHT - a.valueHT),
+      saleValueHT: round2(saleValue),
+      missingPurchasePrice,
     },
   };
 }

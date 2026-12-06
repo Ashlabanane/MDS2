@@ -268,6 +268,10 @@ describe("rapport achats par fournisseur", () => {
     const sup = report.purchases.bySupplier.find((s) => s.supplierId === supplier.id);
     expect(sup).toMatchObject({ receptions: 1, totalHT: 50, previousTotalHT: 20, priceImpactHT: 10 });
     expect(sup?.products.map((x) => x.productId)).toEqual([p.id]);
+    // Valeur du stock : 3 packs de 10 reçus, au prix d'achat de la fiche (2 €, prix non validés à la réception).
+    const valued = report.stock.valuation.find((l) => l.productId === p.id);
+    expect(valued).toMatchObject({ stock: 3, stockUnits: 30, purchasePrice: 2, valueHT: 60, supplierName: "Grossiste Test" });
+    expect(report.stock.valueHT).toBeCloseTo(report.stock.valuation.reduce((n, l) => n + l.valueHT, 0), 1);
   });
 });
 
