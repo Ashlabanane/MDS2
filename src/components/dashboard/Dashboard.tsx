@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import ReceptionSummaryDialog from "@/components/reception/ReceptionSummaryDialog";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import FullPageLoader from "../layout/FullPageLoader";
 import { useAuth } from "@/hooks/useAuth";
@@ -51,6 +52,15 @@ export default function Dashboard() {
   const data = useData();
   const { userRole } = useAuth();
   const searchParams = useSearchParams();
+  const router = useRouter();
+  // Lien de notification « ?reception=… » : détail de l'arrivage, quel que soit l'onglet ouvert.
+  const receptionParam = searchParams.get("reception");
+  const linkedReception = receptionParam ? data.receptions.find((r) => r.id === receptionParam) ?? null : null;
+  const closeLinkedReception = () => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("reception");
+    router.replace(`/?${params.toString()}`, { scroll: false });
+  };
   const { refresh } = data;
 
   // ------------------------------------------------------------ produits
@@ -123,11 +133,16 @@ export default function Dashboard() {
   const handleAddOrder = useCallback(
     async (items: Partial<OrderItem>[], status: OrderStatus, orderToUpdate?: Order, name?: string) => {
       const payload = { items, status, ...(name ? { name } : {}) };
+      // Hors ligne : la commande part en file d'attente et sera envoyée au retour du réseau.
       const ok = await runAction(
-        () => (orderToUpdate ? api.patch(`/api/orders/${orderToUpdate.id}`, payload) : api.post("/api/orders", payload)),
+        () =>
+          orderToUpdate
+            ? api.patch(`/api/orders/${orderToUpdate.id}`, payload, { queueIfOffline: true })
+            : api.post("/api/orders", payload, { queueIfOffline: true }),
         { error: "Enregistrement de la commande impossible" },
       );
-      if (ok) await refresh.orders();
+      if (ok) void refresh.orders();
+      return !!ok;
     },
     [refresh],
   );
@@ -346,6 +361,7 @@ export default function Dashboard() {
 
   return (
     <div className="container mx-auto p-3 sm:p-6 lg:p-8">
+      <ReceptionSummaryDialog reception={linkedReception} products={data.products} onClose={closeLinkedReception} />
       <Tabs value={activeTab} className="w-full">
 
         <TabsContent value="products" forceMount className="mt-0 data-[state=inactive]:hidden">
@@ -404,6 +420,7 @@ export default function Dashboard() {
             onSaveClientCustomPrices={handleSaveClientCustomPrices}
             onReportItem={handleReportItem}
             onDemandProduct={handleDemandProduct}
+            onStockMoved={refresh.products}
           />
           )}
         </TabsContent>

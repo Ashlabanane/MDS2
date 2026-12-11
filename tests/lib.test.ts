@@ -3,6 +3,7 @@ import { calculateMargin, clientUnitPrice, computeTotals, getPriceHT, lineTotalT
 import { barcodeFormatFor, ean13CheckDigit, findProductByBarcode, isCartonBarcode, isValidEan13 } from "@/lib/barcode";
 import { toCsv } from "@/lib/csv";
 import { planPallets } from "@/lib/pallets";
+import { locationBarcode, parseLocationBarcode } from "@/lib/location-code";
 import { withDefaults } from "@/lib/defaults";
 import type { Product } from "@/lib/types";
 
@@ -121,11 +122,29 @@ describe("palettisation", () => {
   });
 });
 
+describe("étiquettes d'emplacement", () => {
+  const locations = [
+    { id: "6HukikgAWI5oJ6FTYtmS", name: "CHAMBRE 2" },
+    { id: "a1b2-c3", name: "FRIGO" }, // identifiant avec tiret (UUID)
+  ];
+  it("code et relit allée, rack et hauteur", () => {
+    const code = locationBarcode({ locationId: "6HukikgAWI5oJ6FTYtmS", aisle: "B", rack: 3, height: 2 });
+    expect(code).toBe("LOC-6HukikgAWI5oJ6FTYtmS-B-3-2");
+    expect(parseLocationBarcode(code, locations)).toEqual({ locationId: "6HukikgAWI5oJ6FTYtmS", aisle: "B", rack: 3, height: 2 });
+    expect(parseLocationBarcode("LOC-a1b2-c3-A", locations)).toEqual({ locationId: "a1b2-c3", aisle: "A" });
+    expect(parseLocationBarcode("LOC-a1b2-c3", locations)).toEqual({ locationId: "a1b2-c3" });
+  });
+  it("ignore un code produit ou un emplacement inconnu", () => {
+    expect(parseLocationBarcode("3017620422003", locations)).toBeNull();
+    expect(parseLocationBarcode("LOC-inconnu-A", locations)).toBeNull();
+  });
+});
+
 describe("paramètres", () => {
   it("complète les paramètres enregistrés avec les valeurs par défaut", () => {
     const s = withDefaults({ lowStockThreshold: 3 } as never);
     expect(s.lowStockThreshold).toBe(3);
-    expect(s.vatRates).toContain("10");
+    expect(s.vatRates).toEqual(["5.5", "20"]); // TVA 10 % retirée des fiches produit
     expect(s.invoice.prefixes.Facture).toBe("F");
   });
 });

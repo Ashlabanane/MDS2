@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import useSWR from "swr";
-import { Archive, Download, Loader2, Plus, Search, X } from "lucide-react";
+import { Archive, ArrowUpFromLine, Download, Loader2, Plus, Search, X } from "lucide-react";
 import type { AppSettings, Category, Client, Location, Order, OrderItem, OrderStatus, Product, ProductInput, Rayon, Supplier } from "@/lib/types";
 import { fetcher } from "@/lib/api";
 import { runAction } from "@/lib/action";
@@ -11,6 +11,7 @@ import { normalizeString } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
 import OrderCard from "./OrderCard";
 import OrderRequestForm from "./OrderRequestForm";
+import QuickStockOutDialog from "./QuickStockOutDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -30,6 +31,8 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 export type OrderListProps = {
+  /** Après une sortie de stock rapide. */
+  onStockMoved?: () => void;
   orders: Order[];
   products: Product[];
   categories: Category[];
@@ -39,7 +42,8 @@ export type OrderListProps = {
   clients: Client[];
   settings: AppSettings;
   onStatusChange: (orderId: string, status: OrderStatus) => void;
-  onAddOrder: (items: Partial<OrderItem>[], status: OrderStatus, orderToUpdate?: Order, name?: string) => void;
+  /** Renvoie vrai si la commande est enregistrée (ou mise en file d'attente hors ligne). */
+  onAddOrder: (items: Partial<OrderItem>[], status: OrderStatus, orderToUpdate?: Order, name?: string) => Promise<boolean>;
   onUpdateOrderItems: (orderId: string, items: OrderItem[]) => void;
   onUpdateOrderNote: (orderId: string, newNote: string) => void;
   onUpdateOrderName: (orderId: string, newName: string) => void;
@@ -103,6 +107,7 @@ export default function OrderList(props: OrderListProps) {
   const { userRole } = useAuth();
   const TABS = userRole === "Dépôt" ? DEPOT_TABS : ALL_TABS;
   const searchParams = useSearchParams();
+  const [quickOutOpen, setQuickOutOpen] = useState(false);
 
   const [activeTab, setActiveTab] = useState<OrderStatus>(() => {
     const fromUrl = searchParams.get("orderStatus") as OrderStatus | null;
@@ -156,16 +161,20 @@ export default function OrderList(props: OrderListProps) {
   const handleSaveOrder = (items: Partial<OrderItem>[], status: OrderStatus, orderToUpdate?: Order) => {
     let name: string | undefined;
     if (userRole === "Caucri" && !orderToUpdate) name = `Caucri - ${orders.filter(isCaucriOrder).length + 1}`;
-    onAddOrder(items, status, orderToUpdate, name);
+    return onAddOrder(items, status, orderToUpdate, name);
   };
 
   const canCreateOrder = userRole === "Patron" || userRole === "Magasin" || userRole === "Caucri";
 
   return (
     <div className="space-y-6">
+      <QuickStockOutDialog open={quickOutOpen} onOpenChange={setQuickOutOpen} products={products} clients={props.clients} onDone={() => props.onStockMoved?.()} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-semibold">Bons de commande</h2>
         <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="outline" className="border-orange-300 text-orange-800 hover:bg-orange-50" onClick={() => setQuickOutOpen(true)}>
+            <ArrowUpFromLine className="mr-2 h-4 w-4" /> Sortie rapide
+          </Button>
           {activeTab === "Livré" && userRole === "Patron" && (
             <>
               <Button variant="outline" onClick={() => setIsDownloadDialogOpen(true)}>

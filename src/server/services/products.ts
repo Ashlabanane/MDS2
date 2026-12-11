@@ -54,9 +54,9 @@ export const productFieldsSchema = z.object({
   secondarySuppliers: z.array(z.object({ supplierId: z.string(), purchasePrice: z.number() })).optional(),
 });
 
-export const productCreateSchema = productFieldsSchema.extend({ stock: z.number().finite().optional() });
+export const productCreateSchema = productFieldsSchema.extend({ stock: z.number().finite().min(0, "Le stock ne peut pas être négatif.").optional() });
 export const productUpdateSchema = productFieldsSchema.partial().extend({
-  stock: z.number().finite().optional(),
+  stock: z.number().finite().min(0, "Le stock ne peut pas être négatif.").optional(),
   movementType: z.enum(["adjustment", "inventory"]).optional(),
   movementNote: z.string().optional(),
 });
@@ -173,7 +173,7 @@ export async function updateProduct(
       });
     }
 
-    const label = (patch.name ?? existing.name).toUpperCase();
+    const label = (patch.name ?? existing.name).trim().toUpperCase();
     if (stock !== undefined && stock !== existing.stock) {
       await applyStockChange(tx, actor, notify, {
         productId: id,
@@ -204,6 +204,13 @@ export async function updateProduct(
     }
     if (priceParts.length) {
       await logActivity(tx, actor, { type: "price_update", entityType: "product", entityId: id, details: `« ${label} » : ${priceParts.join(", ")}.` });
+      notify.emit({
+        event: "price_change",
+        roles: ["Patron", "Magasin"],
+        title: "Changement de prix",
+        body: `${label} : ${priceParts.join(", ")} (par ${actor.name}).`,
+        link: `/?tab=products&product=${id}`,
+      });
     }
     return getProduct(tx, id);
   });

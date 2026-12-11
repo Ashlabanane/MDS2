@@ -77,8 +77,9 @@ export type ProductLot = {
   note?: string;
 };
 
-/** Raison d'une sortie de stock rapide. */
-export type QuickOutReason = 'Magasin' | 'Client particulier';
+/** Raison d'une sortie de stock rapide (casse et perte exigent photo et explication). */
+export type QuickOutReason = 'Magasin' | 'Client' | 'Casse' | 'Perte';
+export const PROOF_REASONS: QuickOutReason[] = ['Casse', 'Perte'];
 
 export type ProductInput = Omit<Product, 'id' | 'image' | 'stock' | 'category' | 'subCategory' | 'updatedAt'> & {
   stock?: number;
@@ -251,6 +252,9 @@ export type StockMovement = {
   referenceLabel?: string;
   userName: string;
   note?: string;
+  clientId?: string;
+  /** Photos justificatives (URL /api/images/…). */
+  attachments?: string[];
   createdAt: string;
 };
 
@@ -359,7 +363,9 @@ export type NotificationEvent =
   | 'order_validated'
   | 'order_delivered'
   | 'low_stock'
-  | 'reception_validated';
+  | 'reception_validated'
+  | 'back_in_stock'
+  | 'price_change';
 
 export type AppSettings = {
   company: CompanySettings;

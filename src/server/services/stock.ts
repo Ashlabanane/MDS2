@@ -1,8 +1,8 @@
 import { asc, eq } from "drizzle-orm";
 import type { StockMovementType } from "@/lib/types";
 import type { Executor } from "../db";
-import { productLots, products, stockAlerts, stockMovements } from "../db/schema";
-import { notFound, type Actor } from "../http";
+import { productLots, products, stockMovements } from "../db/schema";
+import { badRequest, notFound, type Actor } from "../http";
 import type { NotificationBuffer } from "./notifications";
 import { getSettings } from "./settings";
 
@@ -41,6 +41,14 @@ export type StockChange = {
   /** Autres champs produit à mettre à jour dans la même écriture. */
   extra?: ProductPatch;
   lot?: LotTarget;
+  /**
+   * Le stock ne descend jamais sous 0. `error` (par défaut) refuse le mouvement ;
+   * `clamp` sort ce qui reste (livraison, annulation de réception) et note le manque.
+   */
+  onShortage?: "error" | "clamp";
+  /** Client concerné et photos justificatives (sorties rapides). */
+  clientId?: string;
+  attachments?: string[];
 };
 
 const roundStock = (n: number) => Math.round(n * 10000) / 10000;
@@ -147,7 +155,9 @@ async function distributeLots(
       ...(mainFirst ? [] : [{ kind: "main" as const, dlc: mainPlace.dlc }]),
       ...lots.filter((l) => l !== preferredLot).map((lot) => ({ kind: "lot" as const, lot, dlc: lot.dlc })),
     ];
-    rest.sort((a, b) => byDlc(a.dlc, b.dlc) || (a.kind === "main" ? -1 : 1));
+    // DLC la plus proche d'abord ; à DLC égale (ou sans DLC) : premier entré, premier sorti.
+    // Le lot principal est le plus ancien ; les lots suivent leur ordre d'entrée (lotsOf trie par date).
+    rest.sort((a, b) => byDlc(a.dlc, b.dlc) || (a.kind === b.kind ? 0 : a.kind === "main" ? -1 : 1));
     sources.push(...rest);
     for (const source of sources) {
       if (remaining <= 0) break;
@@ -191,7 +201,15 @@ export async function applyStockChange(db: Executor, actor: Actor, notify: Notif
   if (!product) throw notFound(`Produit introuvable (${change.productId}).`);
 
   const before = product.stock ?? 0;
-  const after = roundStock(change.newStock !== undefined ? change.newStock : before + (change.delta ?? 0));
+  let after = roundStock(change.newStock !== undefined ? change.newStock : before + (change.delta ?? 0));
+  let shortageNote: string | undefined;
+  if (after < 0) {
+    if (change.onShortage !== "clamp") {
+      throw badRequest(`Stock insuffisant pour ${product.name.toUpperCase()} : ${Math.max(0, before)} disponible(s).`);
+    }
+    shortageNote = `stock insuffisant : ${roundStock(-after)} manquant(s)`;
+    after = 0;
+  }
   const { patch, note: lotNote } =
     after !== before ? await distributeLots(db, product, before, roundStock(after - before), change.lot, change.extra ?? {}) : { patch: {} };
 
@@ -213,16 +231,19 @@ export async function applyStockChange(db: Executor, actor: Actor, notify: Notif
       referenceLabel: change.referenceLabel,
       userId: actor.userId,
       userName: actor.name,
-      note: [change.note, lotNote].filter(Boolean).join(" – ") || undefined,
+      note: [change.note, lotNote, shortageNote].filter(Boolean).join(" – ") || undefined,
+      clientId: change.clientId,
+      attachments: change.attachments ?? [],
     });
 
     const { lowStockThreshold } = await getSettings(db);
     if (before < lowStockThreshold && after > before) {
-      await db.insert(stockAlerts).values({
-        name: `Retour en stock: ${product.name.toUpperCase()}`,
-        creator: actor.name,
-        status: "Ouvert",
-        items: [{ productId: product.id, productName: product.name }],
+      notify?.emit({
+        event: "back_in_stock",
+        roles: ["Patron", "Magasin"],
+        title: "Retour en stock",
+        body: `${product.name.trim().toUpperCase()} : ${after} en stock (avant : ${Math.max(0, before)}).`,
+        link: `/?tab=products&product=${product.id}`,
       });
     }
     if (before > lowStockThreshold && after <= lowStockThreshold) {

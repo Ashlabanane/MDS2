@@ -84,6 +84,7 @@ function ItemRow({
   onChange,
   onRemove,
   onSaveInvoiceName,
+  onSavePurchasePrice,
 }: {
   item: DocumentItem;
   product?: Product;
@@ -92,8 +93,17 @@ function ItemRow({
   onChange: (patch: Partial<DocumentItem>) => void;
   onRemove: () => void;
   onSaveInvoiceName: () => void;
+  onSavePurchasePrice: (purchasePrice: number) => Promise<unknown>;
 }) {
   const margin = calculateMargin(item.sellingPrice, product?.purchasePrice, item.tva);
+  // Prix d'achat modifiable (ou à compléter) sans quitter la facture : il est enregistré sur la fiche produit.
+  const [paDraft, setPaDraft] = useState<string | null>(null);
+  const savePa = async () => {
+    const value = parseFloat((paDraft ?? "").replace(",", "."));
+    if (!(value > 0)) return;
+    await onSavePurchasePrice(Math.round(value * 1000) / 1000);
+    setPaDraft(null);
+  };
   const [marginText, setMarginText] = useState<string | null>(null);
   const total = lineTotalTTC(item, product);
   const isPack = !!product?.isPack && !!product.packQuantity;
@@ -102,8 +112,38 @@ function ItemRow({
       <div className="col-span-12 space-y-1 md:col-span-4">
         <Input value={item.productName} onChange={(e) => onChange({ productName: e.target.value })} aria-label="Désignation" className="font-medium" />
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {product?.purchasePrice !== undefined && showPrices && <span>PA HT {product.purchasePrice.toFixed(3)} €</span>}
-          {!product?.purchasePrice && showPrices && <span className="text-red-600">Prix d&apos;achat manquant</span>}
+          {showPrices && product && paDraft === null && (
+            <button
+              type="button"
+              className={cn("underline decoration-dotted underline-offset-2", !product.purchasePrice && "font-medium text-red-600")}
+              onClick={() => setPaDraft(product.purchasePrice ? String(product.purchasePrice) : "")}
+              title="Modifier le prix d'achat HT (enregistré sur la fiche produit)"
+            >
+              {product.purchasePrice ? `PA HT ${product.purchasePrice.toFixed(3)} €` : "Prix d'achat manquant – l'ajouter"}
+            </button>
+          )}
+          {showPrices && product && paDraft !== null && (
+            <span className="flex items-center gap-1">
+              <Input
+                type="number"
+                step="0.001"
+                min={0}
+                inputMode="decimal"
+                value={paDraft}
+                onChange={(e) => setPaDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void savePa();
+                  if (e.key === "Escape") setPaDraft(null);
+                }}
+                className="h-8 w-24"
+                aria-label="Prix d'achat HT unitaire"
+                autoFocus
+              />
+              <span>€ HT</span>
+              <Button type="button" size="sm" className="h-8" onClick={() => void savePa()} disabled={!(parseFloat((paDraft ?? "").replace(",", ".")) > 0)}>OK</Button>
+              <Button type="button" size="sm" variant="ghost" className="h-8" onClick={() => setPaDraft(null)}>Annuler</Button>
+            </span>
+          )}
           {product && item.productName !== (product.invoiceName ?? product.name).toUpperCase() && (
             <button type="button" className="text-primary underline" onClick={onSaveInvoiceName}>Mémoriser ce libellé</button>
           )}
@@ -153,7 +193,21 @@ function ItemRow({
         </>
       )}
       <div className={cn("col-span-2 text-right md:col-span-1", !showPrices && "md:col-span-6")}>
-        <Button variant="ghost" size="icon" className="text-destructive" onClick={onRemove} aria-label="Supprimer la ligne"><Trash2 className="h-4 w-4" /></Button>
+        <AlertDialog>
+          <AlertDialogTrigger asChild>
+            <Button variant="ghost" size="icon" className="text-destructive" aria-label="Supprimer la ligne"><Trash2 className="h-4 w-4" /></Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Supprimer cette ligne ?</AlertDialogTitle>
+              <AlertDialogDescription>{item.productName} sera retiré du document.</AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Annuler</AlertDialogCancel>
+              <AlertDialogAction onClick={onRemove}>Supprimer</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </div>
     </div>
   );
@@ -382,6 +436,10 @@ export default function DocumentEditorPage() {
                 onChange={(patch) => updateItem(index, patch)}
                 onRemove={() => update({ items: draft.items.filter((_, i) => i !== index) })}
                 onSaveInvoiceName={() => saveInvoiceName(item)}
+                onSavePurchasePrice={async (purchasePrice) => {
+                  const ok = await runAction(() => api.patch(`/api/products/${item.productId}`, { purchasePrice }), { error: "Enregistrement du prix d'achat impossible" });
+                  if (ok) await refresh.products();
+                }}
               />
             ))
           )}

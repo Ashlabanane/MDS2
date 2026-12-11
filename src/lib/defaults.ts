@@ -16,7 +16,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     tvaIntra: "",
     iban: "",
   },
-  vatRates: ["5.5", "10", "20"],
+  vatRates: ["5.5", "20"],
   defaultVatRate: "5.5",
   lowStockThreshold: 5,
   dlcWarningDays: 30,
@@ -43,6 +43,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
       order_delivered: true,
       low_stock: true,
       reception_validated: true,
+      back_in_stock: true,
+      price_change: true,
     },
   },
 };

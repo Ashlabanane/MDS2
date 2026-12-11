@@ -20,6 +20,9 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  // Pas de zoom (pincement ou focus d'un champ) : l'application s'utilise au téléphone en entrepôt.
+  maximumScale: 1,
+  userScalable: false,
   themeColor: "#2563eb",
 };
 

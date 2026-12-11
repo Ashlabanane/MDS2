@@ -389,6 +389,7 @@ export async function deliverOrder(
         referenceType: "order",
         referenceId: id,
         referenceLabel: label,
+        onShortage: "clamp",
       });
     }
 

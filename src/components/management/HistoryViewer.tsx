@@ -118,7 +118,19 @@ export default function HistoryViewer({ receptions, products }: { receptions: Re
                         <td className="hidden p-2 text-right tabular-nums sm:table-cell">
                           {m.stockBefore} → <span className={cn(m.stockAfter < 0 && "font-bold text-red-600")}>{m.stockAfter}</span>
                         </td>
-                        <td className="hidden p-2 text-muted-foreground md:table-cell">{m.referenceLabel ?? m.note ?? "—"}</td>
+                        <td className="hidden p-2 text-muted-foreground md:table-cell">
+                          {m.referenceLabel ?? m.note ?? "—"}
+                          {m.referenceLabel && m.note && <span className="block text-xs">{m.note}</span>}
+                          {!!m.attachments?.length && (
+                            <span className="mt-1 flex flex-wrap gap-1">
+                              {m.attachments.map((url, i) => (
+                                <a key={url} href={url} target="_blank" rel="noreferrer" className="text-xs font-medium text-primary underline">
+                                  Photo {i + 1}
+                                </a>
+                              ))}
+                            </span>
+                          )}
+                        </td>
                         <td className="hidden p-2 text-muted-foreground md:table-cell">{m.userName}</td>
                       </tr>
                     ))}

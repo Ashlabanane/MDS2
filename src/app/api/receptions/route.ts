@@ -6,4 +6,4 @@ export const GET = handler("staff", async ({ req, db }) => {
   return jsonWithEtag(req, await receptionsVersion(db), () => listReceptions(db));
 });
 
-export const POST = handler("staff", async ({ req, db, actor }) => createReception(db, actor, await readBody(req, receptionSaveSchema)));
+export const POST = handler("staff", async ({ req, db, actor, notify }) => createReception(db, actor, await readBody(req, receptionSaveSchema), notify));

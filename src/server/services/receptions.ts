@@ -75,7 +75,9 @@ export type PriceValidationResult = {
 };
 
 /** Applique les nouveaux prix d'achat / de vente et passe la réception en préparation. */
-export async function validateReceptionPrices(db: Db, actor: Actor, id: string): Promise<PriceValidationResult> {
+const euro = (n?: number | null) => (n === undefined || n === null ? "—" : `${n.toFixed(2).replace(".", ",")} €`);
+
+export async function validateReceptionPrices(db: Db, actor: Actor, id: string, notify?: NotificationBuffer | null): Promise<PriceValidationResult> {
   return db.transaction(async (tx) => {
     const row = await getRow(tx, id, true);
     if (row.status === "Validé") throw conflict("Réception déjà validée.");
@@ -85,6 +87,7 @@ export async function validateReceptionPrices(db: Db, actor: Actor, id: string):
     const supplierName = (sid?: string | null) => supplierRows.find((s) => s.id === sid)?.name ?? "Fournisseur non spécifié";
 
     const priceChanges: PriceValidationResult["priceChanges"] = [];
+    const changeLines: string[] = [];
     for (const item of row.items) {
       const product = productRows.find((p) => p.id === item.productId);
       if (!product || (item.purchasePrice === undefined && item.sellingPrice === undefined)) continue;
@@ -99,8 +102,22 @@ export async function validateReceptionPrices(db: Db, actor: Actor, id: string):
         .where(eq(products.id, product.id))
         .returning();
       priceChanges.push({ product: clean(updated as unknown as Record<string, unknown>) as unknown as Product, supplierName: supplierName(product.supplierId) });
+      const parts = [
+        purchasePrice !== product.purchasePrice ? `achat ${euro(product.purchasePrice)} → ${euro(purchasePrice)}` : null,
+        sellingPrice !== product.sellingPrice ? `vente ${euro(product.sellingPrice)} → ${euro(sellingPrice)}` : null,
+      ].filter(Boolean);
+      changeLines.push(`${product.name.toUpperCase()} : ${parts.join(", ")}`);
     }
     const [updated] = await tx.update(receptions).set({ status: "Préparation" }).where(eq(receptions.id, id)).returning();
+    if (changeLines.length) {
+      notify?.emit({
+        event: "price_change",
+        roles: ["Patron", "Magasin"],
+        title: `Changement de prix (${changeLines.length} produit${changeLines.length > 1 ? "s" : ""})`,
+        body: `${label(row)} – ${changeLines.slice(0, 5).join(" ; ")}${changeLines.length > 5 ? ` ; et ${changeLines.length - 5} autre(s)` : ""}.`,
+        link: `/?tab=reception&reception=${id}`,
+      });
+    }
     await logActivity(tx, actor, {
       type: "reception",
       entityType: "reception",
@@ -111,7 +128,7 @@ export async function validateReceptionPrices(db: Db, actor: Actor, id: string):
   });
 }
 
-export async function createReception(db: Db, actor: Actor, input: z.input<typeof receptionSaveSchema>) {
+export async function createReception(db: Db, actor: Actor, input: z.input<typeof receptionSaveSchema>, notify?: NotificationBuffer | null) {
   const data = receptionSaveSchema.parse(input);
   const [row] = await db
     .insert(receptions)
@@ -124,11 +141,17 @@ export async function createReception(db: Db, actor: Actor, input: z.input<typeo
       items: cleanItems(data.items),
     })
     .returning();
-  if (data.status === "Préparation") return validateReceptionPrices(db, actor, row.id);
+  if (data.status === "Préparation") return validateReceptionPrices(db, actor, row.id, notify);
   return { reception: toReception(row), priceChanges: [] };
 }
 
-export async function updateReception(db: Db, actor: Actor, id: string, input: Partial<z.input<typeof receptionSaveSchema>> & { status?: string }) {
+export async function updateReception(
+  db: Db,
+  actor: Actor,
+  id: string,
+  input: Partial<z.input<typeof receptionSaveSchema>> & { status?: string },
+  notify?: NotificationBuffer | null,
+) {
   const data = receptionSaveSchema.partial().extend({ status: z.enum(RECEPTION_STATUSES).optional() }).parse(input);
   const row = await getRow(db, id);
   if (row.status === "Validé") throw conflict("Une réception validée ne peut plus être modifiée. Annulez-la d'abord.");
@@ -139,7 +162,7 @@ export async function updateReception(db: Db, actor: Actor, id: string, input: P
   const toPreparation = data.status === "Préparation" && row.status !== "Préparation";
   if (data.status && data.status !== "Validé" && !toPreparation) patch.status = data.status;
   if (Object.keys(patch).length) await db.update(receptions).set(patch).where(eq(receptions.id, id));
-  if (toPreparation) return validateReceptionPrices(db, actor, id);
+  if (toPreparation) return validateReceptionPrices(db, actor, id, notify);
   return { reception: toReception(await getRow(db, id)), priceChanges: [] };
 }
 
@@ -215,9 +238,12 @@ export async function finalizeReception(
     notify.emit({
       event: "reception_validated",
       roles: ["Patron", "Magasin"],
-      title: isPartial ? "Réception partielle validée" : "Réception validée",
-      body: `${name} : ${finalItems.length} produit(s) entré(s) en stock.`,
-      link: "/?tab=reception",
+      title: isPartial ? "Nouvel arrivage (partiel)" : "Nouvel arrivage",
+      body: `${name} : ${finalItems
+        .slice(0, 6)
+        .map((i) => `${i.productName || "?"} ×${i.receivedQuantity ?? i.quantity}`)
+        .join(", ")}${finalItems.length > 6 ? ` et ${finalItems.length - 6} autre(s)` : ""}.`,
+      link: `/?tab=reception&reception=${id}`,
     });
     return toReception(updated);
   });
@@ -255,6 +281,8 @@ export async function cancelReception(db: Db, actor: Actor, notify: Notification
         referenceType: "reception_cancel",
         referenceId: id,
         referenceLabel: name,
+        // Marchandise déjà sortie : on retire ce qui reste, sans passer sous 0.
+        onShortage: "clamp",
       });
     }
 

@@ -15,6 +15,13 @@
       "when": 1796480036629,
       "tag": "0001_product_lots",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796986605313,
+      "tag": "0002_movement_proofs",
+      "breakpoints": true
     }
   ]
 }

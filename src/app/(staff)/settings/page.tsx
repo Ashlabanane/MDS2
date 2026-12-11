@@ -40,7 +40,9 @@ const EVENT_LABELS: Record<NotificationEvent, string> = {
   order_validated: "Commande validée / refusée",
   order_delivered: "Commande livrée",
   low_stock: "Stock passé sous le seuil",
-  reception_validated: "Réception validée",
+  reception_validated: "Nouvel arrivage (réception validée)",
+  back_in_stock: "Retour en stock",
+  price_change: "Changement de prix",
 };
 
 function Field({ id, label, children, hint }: { id: string; label: string; children: React.ReactNode; hint?: string }) {

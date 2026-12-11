@@ -41,6 +41,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { DlcPicker } from "@/components/products/StockEditDialog";
 import FullPageLoader from "@/components/layout/FullPageLoader";
+import ProductDetailDialog from "@/components/products/ProductDetailDialog";
 
 type ScanFeedback = { ok: boolean; title: string; detail?: string } | null;
 type PrepView = "location" | "pallet";
@@ -191,7 +192,7 @@ function ProductSearchDialog({
   useEffect(() => {
     if (!focusKey || !shown.some((p) => p.id === focusKey)) return;
     const frame = requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(`[data-add-row="${focusKey}"] [data-focus-target], [data-add-row="${focusKey}"] input`)?.focus();
+      document.querySelector<HTMLElement>(`[data-add-row="${focusKey}"] [data-focus-target]`)?.focus();
       setFocusKey(null);
     });
     return () => cancelAnimationFrame(frame);
@@ -236,7 +237,6 @@ function ProductSearchDialog({
                     value={quantity}
                     onChange={(q) => setQty(p, asUnits, q)}
                     label={p.name}
-                    autoFocus={key in pending && !inOrder}
                     onConfirm={() => {
                       commit(key);
                       backToSearch();
@@ -381,7 +381,23 @@ function EditItemDialog({
           )}
         </div>
         <DialogFooter className="gap-2 sm:justify-between">
-          <Button variant="outline" onClick={onReport}><Undo2 className="mr-2 h-4 w-4" />Reporter</Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button variant="outline"><Undo2 className="mr-2 h-4 w-4" />Reporter</Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Reporter {product.name.toUpperCase()} ?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  La ligne est retirée de cette commande et ajoutée au panier en cours, pour une prochaine commande.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Annuler</AlertDialogCancel>
+                <AlertDialogAction onClick={onReport}>Reporter</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
           <div className="flex gap-2">
             <Button variant="secondary" onClick={onClose}>Annuler</Button>
             <Button onClick={save}>Enregistrer</Button>
@@ -396,9 +412,10 @@ export default function PrepareOrderPage() {
   const { orderId } = useParams<{ orderId: string }>();
   const router = useRouter();
   const { userRole } = useAuth();
-  const { products, locations, settings, refresh, isLoading: dataLoading } = useData();
+  const { products, locations, suppliers, settings, refresh, isLoading: dataLoading } = useData();
   // Zones repliées par l'utilisateur (toutes ouvertes par défaut, même si les produits arrivent après la commande).
-  const [collapsed, setCollapsed] = useState<string[]>([]);
+  // Zones (emplacements) repliées par défaut : on ouvre celle que l'on prépare.
+  const [expanded, setExpanded] = useState<string[]>([]);
   const backUrl = "/?tab=orders&orderStatus=Valid%C3%A9";
 
   // Rafraîchi toutes les 5 s : plusieurs préparateurs peuvent travailler sur la même commande.
@@ -437,6 +454,7 @@ export default function PrepareOrderPage() {
     }
   };
   const [palletDataFor, setPalletDataFor] = useState<Product | null>(null);
+  const [detailProduct, setDetailProduct] = useState<Product | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   // Sur téléphone, on ne redonne pas le focus au champ : cela ouvrirait le clavier à chaque action.
   const touch = useMemo(() => isTouchDevice(), []);
@@ -580,7 +598,9 @@ export default function PrepareOrderPage() {
     return (
       <div key={`${itemKey(item)}${pallet ? `-${pallet.quantity}` : ""}`}
         className={cn("flex items-center gap-3 rounded-md border p-2", isPrepared ? "border-emerald-300 bg-emerald-50" : outOfStock ? "border-red-200 bg-red-50" : "bg-background")}>
-        <Image src={product.image} alt="" width={48} height={48} className="rounded-md object-cover" />
+        <button type="button" className="shrink-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setDetailProduct(product)} aria-label={`Fiche de ${product.name}`}>
+          <Image src={product.image} alt="" width={48} height={48} className="h-12 w-12 rounded-md object-cover" />
+        </button>
         <div className="min-w-0 flex-1">
           <p className="font-semibold leading-tight">{product.name.toUpperCase()}</p>
           <p className="text-sm text-muted-foreground">
@@ -730,8 +750,8 @@ export default function PrepareOrderPage() {
         {view === "location" ? (
           <Accordion
             type="multiple"
-            value={groups.map(([name]) => name).filter((name) => !collapsed.includes(name))}
-            onValueChange={(open) => setCollapsed(groups.map(([name]) => name).filter((name) => !open.includes(name)))}
+            value={expanded}
+            onValueChange={setExpanded}
             className="space-y-2"
           >
             {groups.map(([name, groupItems]) => {
@@ -895,6 +915,19 @@ export default function PrepareOrderPage() {
           }}
         />
       )}
+
+      <ProductDetailDialog
+        product={detailProduct}
+        locations={locations}
+        suppliers={suppliers}
+        onOpenChange={(open) => !open && setDetailProduct(null)}
+        onEdit={(product) => {
+          // « Modifier » depuis la fiche : on ouvre la ligne de la commande (quantité, DLC, emplacement).
+          setDetailProduct(null);
+          const line = items.find((i) => i.productId === product.id);
+          if (line) setEditing(line);
+        }}
+      />
 
       {palletDataFor && (
         <PalletDataDialog

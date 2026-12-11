@@ -1,8 +1,8 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import type { ProductLot } from "@/lib/types";
 import type { Db, Executor } from "../db";
-import { productLots, products } from "../db/schema";
+import { clients, productLots, products } from "../db/schema";
 import { badRequest, clean, notFound, type Actor } from "../http";
 import { logActivity } from "./activity";
 import type { NotificationBuffer } from "./notifications";
@@ -44,7 +44,8 @@ export async function lotsByProduct(db: Executor, productIds?: string[]) {
   const rows = await db
     .select()
     .from(productLots)
-    .where(productIds ? inArray(productLots.productId, productIds) : undefined);
+    .where(productIds ? inArray(productLots.productId, productIds) : undefined)
+    .orderBy(asc(productLots.createdAt)); // à DLC égale, ordre d'entrée (premier entré, premier sorti)
   const map = new Map<string, ProductLot[]>();
   for (const row of rows) map.set(row.productId, [...(map.get(row.productId) ?? []), toLot(row)]);
   for (const list of map.values()) list.sort((a, b) => (a.dlc ?? "9999").localeCompare(b.dlc ?? "9999"));
@@ -196,7 +197,8 @@ export async function updateMainLot(db: Db, actor: Actor, notify: NotificationBu
 
 // ---- Entrées / sorties rapides (onglet Réception)
 
-export const QUICK_OUT_REASONS = ["Magasin", "Client particulier"] as const;
+export const QUICK_OUT_REASONS = ["Magasin", "Client", "Casse", "Perte"] as const;
+const PROOF_REASONS = new Set(["Casse", "Perte"]);
 
 const quickItemSchema = placeSchema.extend({
   productId: z.string().min(1),
@@ -210,9 +212,21 @@ export const quickMoveSchema = z
     direction: z.enum(["in", "out"]),
     items: z.array(quickItemSchema).min(1, "Ajoutez au moins un produit."),
     reason: z.enum(QUICK_OUT_REASONS).optional(),
+    clientId: z.string().min(1).optional(),
     note: z.string().trim().max(500).optional(),
+    /** Photos justificatives déjà envoyées (/api/images/…). */
+    photos: z.array(z.string().startsWith("/api/images/")).max(10).optional(),
   })
-  .refine((d) => d.direction === "in" || !!d.reason, { message: "Indiquez pour qui le stock est sorti.", path: ["reason"] });
+  .refine((d) => d.direction === "in" || !!d.reason, { message: "Indiquez la raison de la sortie.", path: ["reason"] })
+  .refine((d) => d.reason !== "Client" || !!d.clientId, { message: "Choisissez le client.", path: ["clientId"] })
+  .refine((d) => !d.reason || !PROOF_REASONS.has(d.reason) || (d.photos?.length ?? 0) > 0, {
+    message: "Une casse ou une perte doit être justifiée par au moins une photo.",
+    path: ["photos"],
+  })
+  .refine((d) => !d.reason || !PROOF_REASONS.has(d.reason) || (d.note?.length ?? 0) >= 3, {
+    message: "Expliquez la casse ou la perte.",
+    path: ["note"],
+  });
 
 /**
  * Entrée rapide (quelques produits arrivés hors réception) ou sortie rapide
@@ -224,7 +238,13 @@ export async function quickStockMove(db: Db, actor: Actor, notify: NotificationB
     const ids = [...new Set(data.items.map((i) => i.productId))];
     const rows = await tx.select().from(products).where(inArray(products.id, ids));
     const byId = new Map(rows.map((p) => [p.id, p]));
-    const label = data.direction === "in" ? "Entrée rapide" : `Sortie rapide – ${data.reason}`;
+    let clientName: string | undefined;
+    if (data.reason === "Client" && data.clientId) {
+      const [client] = await tx.select({ name: clients.name }).from(clients).where(eq(clients.id, data.clientId));
+      if (!client) throw badRequest("Client introuvable.");
+      clientName = client.name;
+    }
+    const label = data.direction === "in" ? "Entrée rapide" : `Sortie rapide – ${clientName ? `Client ${clientName}` : data.reason}`;
     const names: string[] = [];
     for (const item of data.items) {
       const product = byId.get(item.productId);
@@ -239,6 +259,8 @@ export async function quickStockMove(db: Db, actor: Actor, notify: NotificationB
         referenceLabel: label,
         note: data.note || undefined,
         lot: data.direction === "in" ? { place } : undefined,
+        clientId: data.direction === "out" ? data.clientId : undefined,
+        attachments: data.direction === "out" ? data.photos : undefined,
       });
       names.push(`${product.name.toUpperCase()} ×${item.quantity}${product.isPack ? (item.asUnits ? " u." : " pack(s)") : ""}`);
     }

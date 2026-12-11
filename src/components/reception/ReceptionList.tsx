@@ -5,8 +5,8 @@
 import React, { useState, useMemo } from "react";
 import type { Reception, ReceptionStatus, Product, Supplier, ReceptionItem, Location, Category, Rayon, Order } from "@/lib/types";
 import { Button } from "@/components/ui/button";
-import { ArrowDownToLine, ArrowUpFromLine, Plus, Pencil, Trash2, Undo, Download } from "lucide-react";
-import QuickStockDialog, { type QuickDirection } from "./QuickStockDialog";
+import { ArrowDownToLine, Plus, Pencil, Trash2, Undo, Download } from "lucide-react";
+import QuickStockInDialog from "./QuickStockDialog";
 import ReceptionForm from "./ReceptionForm";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "../ui/card";
@@ -40,7 +40,7 @@ type ReceptionListProps = {
   onAddProduct: (product: import("@/lib/types").ProductInput, newImage?: string, initialStock?: number) => Promise<Product | undefined>;
   onDemandProduct: (product: Product, quantity: number) => void;
   onAddToCart: (productId: string, quantity: number, orderAsUnits: boolean) => void;
-  /** Après une entrée ou une sortie de stock rapide. */
+  /** Après une entrée de stock rapide. */
   onStockMoved?: () => void;
 };
 
@@ -77,12 +77,7 @@ function ReceptionListComponent({
   const [receptionToEdit, setReceptionToEdit] = useState<Reception | null>(null);
   const [receptionToPrepare, setReceptionToPrepare] = useState<Reception | null>(null);
   const [formInitialStatus, setFormInitialStatus] = useState<ReceptionStatus>('Demande');
-  const [quickOpen, setQuickOpen] = useState(false);
-  const [quickDirection, setQuickDirection] = useState<QuickDirection>('in');
-  const openQuick = (direction: QuickDirection) => {
-    setQuickDirection(direction);
-    setQuickOpen(true);
-  };
+  const [quickInOpen, setQuickInOpen] = useState(false);
 
 
   const handleEdit = (reception: Reception) => {
@@ -127,11 +122,8 @@ function ReceptionListComponent({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-semibold">Bons de Réception</h2>
         <div className="flex flex-wrap gap-2">
-        <Button variant="outline" onClick={() => openQuick("in")}>
+        <Button variant="outline" className="border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => setQuickInOpen(true)}>
           <ArrowDownToLine className="mr-2 h-4 w-4" /> Entrée rapide
-        </Button>
-        <Button variant="outline" onClick={() => openQuick("out")}>
-          <ArrowUpFromLine className="mr-2 h-4 w-4" /> Sortie rapide
         </Button>
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -150,11 +142,9 @@ function ReceptionListComponent({
         </DropdownMenu>
         </div>
       </div>
-      <QuickStockDialog
-        open={quickOpen}
-        onOpenChange={setQuickOpen}
-        direction={quickDirection}
-        onDirectionChange={setQuickDirection}
+      <QuickStockInDialog
+        open={quickInOpen}
+        onOpenChange={setQuickInOpen}
         products={products}
         locations={locations}
         onDone={() => onStockMoved?.()}

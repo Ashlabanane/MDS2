@@ -570,7 +570,8 @@ export default function ProductForm({
                  <FormItem>
                      <FormLabel>TVA</FormLabel>
                       <div className="flex items-center gap-2">
-                        {vatRates.map(rate => (
+                        {/* TVA 10 % retirée : elle ne reste affichée que pour un produit qui l'a déjà. */}
+                        {vatRates.filter(rate => rate !== '10' || currentTva === '10').map(rate => (
                           <Button key={rate} type="button" variant={currentTva === rate ? 'default' : 'outline'} onClick={() => field.onChange(currentTva === rate ? undefined : rate)}>{rate.replace('.', ',')} %</Button>
                         ))}
                         <Button type="button" variant="outline" size="icon" onClick={handleMarginCalculation}><Calculator className="h-4 w-4" /></Button>

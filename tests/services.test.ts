@@ -160,14 +160,48 @@ describe("lots (DLC et emplacements multiples)", () => {
     expect(moves.filter((m) => m.type === "lot").length).toBe(5);
   });
 
+  it("sans DLC, le premier lot entré sort le premier", async () => {
+    const p = await createProduct(db, patron, buffer(), { name: "Semoule", stock: 5, locationId: "loc-a" });
+    await addLot(db, patron, buffer(), p.id, { quantity: 3, locationId: "loc-b" });
+    await addLot(db, patron, buffer(), p.id, { quantity: 2, locationId: "loc-c" });
+    await quickStockMove(db, depot, buffer(), { direction: "out", reason: "Magasin", items: [{ productId: p.id, quantity: 6 }] });
+    const product = await getProduct(db, p.id);
+    // 5 du lot principal (le plus ancien), puis 1 du lot loc-b ; loc-b devient le lot principal.
+    expect(product.stock).toBe(4);
+    expect(product.locationId).toBe("loc-b");
+    expect(product.lots).toMatchObject([{ quantity: 2, locationId: "loc-c" }]);
+  });
+
+  it("refuse un stock négatif, sauf livraison qui s'arrête à 0", async () => {
+    const p = await createProduct(db, patron, buffer(), { name: "Gingembre", stock: 2 });
+    await expect(quickStockMove(db, depot, buffer(), { direction: "out", reason: "Magasin", items: [{ productId: p.id, quantity: 3 }] })).rejects.toThrow(/Stock insuffisant/);
+    await expect(updateProduct(db, patron, buffer(), p.id, { stock: -1 })).rejects.toThrow();
+    expect(await stockOf(p.id)).toBe(2);
+    const order = await createOrder(db, patron, buffer(), { status: "Validé", items: [{ productId: p.id, originalQuantity: 5 }] });
+    await setOrderPrepared(db, order.id, p.id, true);
+    await deliverOrder(db, depot, buffer(), order.id);
+    expect(await stockOf(p.id)).toBe(0);
+    const moves = await db.select().from(stockMovements).where(eq(stockMovements.productId, p.id));
+    expect(moves.find((m) => m.type === "delivery")).toMatchObject({ quantity: -2, stockAfter: 0, note: expect.stringMatching(/3 manquant/) });
+  });
+
   it("entrée et sortie rapides : unités converties en packs, raison obligatoire pour une sortie", async () => {
     const p = await createProduct(db, patron, buffer(), { name: "Sauce soja", stock: 4, isPack: true, packQuantity: 12 });
     await quickStockMove(db, depot, buffer(), { direction: "in", items: [{ productId: p.id, quantity: 2 }] });
-    await quickStockMove(db, depot, buffer(), { direction: "out", reason: "Client particulier", note: "M. Martin", items: [{ productId: p.id, quantity: 6, asUnits: true }] });
+    const client = await createClient(db, { name: "Épicerie Martin", address: "", postalCode: "", city: "", phone: "" });
+    await expect(quickStockMove(db, depot, buffer(), { direction: "out", reason: "Client", items: [{ productId: p.id, quantity: 1 }] })).rejects.toThrow();
+    await quickStockMove(db, depot, buffer(), { direction: "out", reason: "Client", clientId: client.id, note: "M. Martin", items: [{ productId: p.id, quantity: 6, asUnits: true }] });
     expect(await stockOf(p.id)).toBeCloseTo(5.5);
     await expect(quickStockMove(db, depot, buffer(), { direction: "out", items: [{ productId: p.id, quantity: 1 }] })).rejects.toThrow();
     const moves = await db.select().from(stockMovements).where(eq(stockMovements.productId, p.id));
-    expect(moves.find((m) => m.type === "quick_out")).toMatchObject({ referenceLabel: "Sortie rapide – Client particulier", note: "M. Martin", quantity: -0.5 });
+    expect(moves.find((m) => m.type === "quick_out")).toMatchObject({ referenceLabel: "Sortie rapide – Client Épicerie Martin", clientId: client.id, note: "M. Martin", quantity: -0.5 });
+    // Casse / perte : photo et explication obligatoires.
+    const casse = { direction: "out" as const, reason: "Casse" as const, items: [{ productId: p.id, quantity: 1 }] };
+    await expect(quickStockMove(db, depot, buffer(), { ...casse, note: "Carton tombé" })).rejects.toThrow();
+    await expect(quickStockMove(db, depot, buffer(), { ...casse, photos: ["/api/images/x"] })).rejects.toThrow();
+    await quickStockMove(db, depot, buffer(), { ...casse, note: "Carton tombé", photos: ["/api/images/x"] });
+    const after = await db.select().from(stockMovements).where(eq(stockMovements.productId, p.id));
+    expect(after.find((m) => m.referenceLabel === "Sortie rapide – Casse")?.attachments).toEqual(["/api/images/x"]);
   });
 });
 

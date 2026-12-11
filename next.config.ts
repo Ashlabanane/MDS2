@@ -8,6 +8,9 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: { "/**": ["./drizzle/**/*"] },
   poweredByHeader: false,
   images: {
+    // Photos servies telles quelles par /api/images (déjà petites, mises en cache 1 an) :
+    // l'optimiseur de Vercel est limité sur l'offre gratuite (erreur 402 une fois le quota atteint).
+    unoptimized: true,
     remotePatterns: [
       { protocol: "https", hostname: "picsum.photos", pathname: "/**" },
       { protocol: "https", hostname: "placehold.co", pathname: "/**" },

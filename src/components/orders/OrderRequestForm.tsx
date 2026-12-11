@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Link as LinkIcon, PlusCircle, Send, ShoppingBasket, Trash2 } from "lucide-react";
+import { Camera, FolderTree, Link as LinkIcon, PlusCircle, Send, ShoppingBasket, Trash2, X } from "lucide-react";
 import type { Category, Location, Order, OrderItem, OrderStatus, Product, ProductInput, Rayon, Supplier } from "@/lib/types";
 import { findProductByBarcode } from "@/lib/barcode";
 import { scanSignal } from "@/lib/scan";
@@ -45,7 +45,8 @@ type OrderRequestFormProps = {
   locations: Location[];
   suppliers: Supplier[];
   orderToEdit?: Order | null;
-  onSave: (items: Partial<OrderItem>[], status: OrderStatus, orderToUpdate?: Order, name?: string) => void;
+  /** Renvoie vrai si la commande est enregistrée (ou mise en file d'attente hors ligne). */
+  onSave: (items: Partial<OrderItem>[], status: OrderStatus, orderToUpdate?: Order, name?: string) => Promise<boolean>;
   onUpdateProduct: (product: Product, newImage?: string) => void;
   onDeleteProduct: (productId: string) => void;
   onAddProduct: (product: ProductInput, newImage?: string, initialStock?: number) => Promise<Product | undefined>;
@@ -156,12 +157,9 @@ export default function OrderRequestForm({
   const [cameraOpen, setCameraOpen] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
-  // Produit qu'on vient d'ajouter : son champ quantité reçoit le focus pour taper le nombre voulu.
-  const [justAdded, setJustAdded] = useState<string | null>(null);
 
   /** ✓ ou Entrée sur une quantité : on vide la recherche et on y remet le curseur, prêt pour le scan suivant. */
   const backToSearch = () => {
-    setJustAdded(null);
     setQuery("");
     setUnmatched(null);
     requestAnimationFrame(() => searchRef.current?.focus());
@@ -247,7 +245,6 @@ export default function OrderRequestForm({
   const showByBarcode = (raw: string): ScanResult => {
     const code = raw.trim();
     const product = findProductByBarcode(allProducts, code);
-    setJustAdded(null);
     if (!product) {
       setQuery(code);
       setUnmatched(code);
@@ -290,11 +287,15 @@ export default function OrderRequestForm({
     return [...list].sort((a, b) => a.name.localeCompare(b.name));
   }, [browse, selectable]);
 
+  const browseLabel = useMemo(() => {
+    const [kind, id] = browse.split(":");
+    return (kind === "cat" ? categories.find((c) => c.id === id)?.name : rayons.find((r) => r.id === id)?.name) ?? "";
+  }, [browse, categories, rayons]);
   const shown = search.active ? (browse ? search.results.filter((p) => browseProducts.includes(p)) : search.results) : browseProducts;
   useEffect(() => {
     if (!focusProductId || !shown.some((p) => p.id === focusProductId)) return;
     const frame = requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(`[data-product-row="${focusProductId}"] [data-focus-target], [data-product-row="${focusProductId}"] input`)?.focus();
+      document.querySelector<HTMLElement>(`[data-product-row="${focusProductId}"] [data-focus-target]`)?.focus();
       setFocusProductId(null);
     });
     return () => cancelAnimationFrame(frame);
@@ -307,12 +308,21 @@ export default function OrderRequestForm({
     [lines, productsById],
   );
 
-  const submit = (status: OrderStatus) => {
+  const [sending, setSending] = useState(false);
+  const submit = async (status: OrderStatus) => {
     const items = lines
       .filter((l) => l.originalQuantity > 0)
       .map((l) => ({ ...l, productName: productsById.get(l.productId)?.name ?? "Produit inconnu" }));
-    if (!items.length) return;
-    onSave(items, status, orderToEdit ?? undefined);
+    if (!items.length || sending) return;
+    // Le brouillon est enregistré avant l'envoi : rien n'est perdu si l'appareil ou le réseau lâche.
+    writeDraft(draftKey, lines);
+    setSending(true);
+    const ok = await onSave(items, status, orderToEdit ?? undefined);
+    setSending(false);
+    if (!ok) {
+      toast({ variant: "destructive", title: "Commande non envoyée", description: "Le brouillon est conservé sur cet appareil : réessayez quand vous voulez." });
+      return;
+    }
     removeDraft(draftKey);
     setIsOpen(false);
   };
@@ -368,7 +378,6 @@ export default function OrderRequestForm({
             value={quantity}
             onChange={(q) => setQuantity(product.id, asUnits, q)}
             label={product.name}
-            autoFocus={justAdded === product.id}
             onConfirm={backToSearch}
           />
         ) : (
@@ -378,7 +387,6 @@ export default function OrderRequestForm({
             className="h-10 shrink-0"
             onClick={() => {
               setQuantity(product.id, asUnits, 1);
-              setJustAdded(product.id);
             }}
           >
             Ajouter
@@ -405,13 +413,15 @@ export default function OrderRequestForm({
         <Button type="button" variant="outline" size="icon" className="h-11 w-11 shrink-0" onClick={() => setCameraOpen(true)} aria-label="Scanner avec la caméra">
           <Camera className="h-5 w-5" />
         </Button>
-      </div>
-      <div className="flex gap-2">
         <Select value={browse || "none"} onValueChange={(v) => setBrowse(v === "none" ? "" : v)}>
-          <SelectTrigger className="h-10 min-w-0 flex-1" aria-label="Parcourir par catégorie ou rayon">
-            <SelectValue placeholder="Parcourir…" />
+          <SelectTrigger
+            className={cn("h-11 w-11 shrink-0 justify-center p-0 [&>svg:last-child]:hidden", browse && "border-primary bg-primary/10 text-primary")}
+            aria-label="Parcourir par catégorie ou rayon"
+            title="Parcourir par catégorie ou rayon"
+          >
+            <FolderTree className="h-5 w-5" />
           </SelectTrigger>
-          <SelectContent className="max-h-[60dvh]">
+          <SelectContent className="max-h-[60dvh]" align="end">
             <SelectItem value="none">Tous les produits</SelectItem>
             <SelectGroup>
               <SelectLabel>Catégories</SelectLabel>
@@ -434,11 +444,18 @@ export default function OrderRequestForm({
             )}
           </SelectContent>
         </Select>
-        <Button type="button" variant="outline" className="h-10 shrink-0" onClick={() => { setProductToEdit(null); setNewProductOpen(true); }}>
-          <PlusCircle className="h-4 w-4 sm:mr-2" />
-          <span className="sr-only sm:not-sr-only">Nouveau produit</span>
+        <Button type="button" variant="outline" size="icon" className="h-11 w-11 shrink-0" onClick={() => { setProductToEdit(null); setNewProductOpen(true); }} aria-label="Nouveau produit" title="Nouveau produit">
+          <PlusCircle className="h-5 w-5" />
         </Button>
       </div>
+      {browse && (
+        <div className="flex items-center gap-2 text-sm">
+          <span className="truncate rounded-full bg-primary/10 px-3 py-1 font-medium text-primary">{browseLabel}</span>
+          <Button type="button" variant="ghost" size="sm" className="h-8" onClick={() => setBrowse("")}>
+            <X className="mr-1 h-4 w-4" />Tous les produits
+          </Button>
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-md border">
         {shown.length > 0 ? (
           <>
@@ -540,10 +557,10 @@ export default function OrderRequestForm({
             <p className="mr-auto hidden text-sm text-muted-foreground sm:block">
               {lineCount} ligne{lineCount > 1 ? "s" : ""}
             </p>
-            <Button type="button" variant="outline" className="h-11 flex-1 sm:flex-none" onClick={() => submit("Panier")} disabled={!lineCount}>
+            <Button type="button" variant="outline" className="h-11 flex-1 sm:flex-none" onClick={() => void submit("Panier")} disabled={!lineCount || sending}>
               Enregistrer
             </Button>
-            <Button type="button" className="h-11 flex-1 sm:flex-none" onClick={() => submit("En attente")} disabled={!lineCount}>
+            <Button type="button" className="h-11 flex-1 sm:flex-none" onClick={() => void submit("En attente")} disabled={!lineCount || sending}>
               <Send className="mr-2 h-4 w-4" />Envoyer
             </Button>
           </DialogFooter>

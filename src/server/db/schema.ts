@@ -258,6 +258,10 @@ export const stockMovements = pgTable(
     userId: text("user_id"),
     userName: text("user_name").notNull(),
     note: text("note"),
+    /** Client concerné (sortie rapide pour un client). */
+    clientId: text("client_id"),
+    /** Photos justificatives (URL /api/images/…), obligatoires pour une casse ou une perte. */
+    attachments: jsonb("attachments").$type<string[]>().notNull().default([]),
     createdAt: createdAt(),
   },
   (t) => [

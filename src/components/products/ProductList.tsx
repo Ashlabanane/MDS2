@@ -3,6 +3,7 @@
 
 import { useState, useMemo, useEffect, useRef, useDeferredValue } from "react";
 import dynamic from 'next/dynamic';
+import { useRouter, useSearchParams } from "next/navigation";
 import Image from "next/image";
 import type { Order, Product, Category, Location, Supplier, Rayon, ViewMode, Reception, StockAlert, AppSettings, ProductStats, ProductInput } from "@/lib/types";
 import { findProductByBarcode } from "@/lib/barcode";
@@ -10,7 +11,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
-import { Plus, Search, ScanLine, Pencil, Warehouse, Users, ListTree, PackageX, Archive, CalendarClock, ZoomIn, Package, X, BadgePercent, Minus, Check, Trash2, PauseCircle, PlayCircle, Hourglass, ArrowUp, ArrowDown, TrendingUp,  AlertTriangle, Sparkles, MoreHorizontal } from "lucide-react";
+import { Plus, Search, ScanLine, Pencil, Warehouse, Users, ListTree, PackageX, Archive, CalendarClock, ZoomIn, Package, X, BadgePercent, Minus, Check, Trash2, PauseCircle, PlayCircle, Hourglass, ArrowUp, ArrowDown, TrendingUp,  AlertTriangle, Sparkles, MoreHorizontal, MapPin } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +37,7 @@ import { Label } from "../ui/label";
 import {  normalizeString } from "@/lib/utils";
 import { nearestDlc } from "@/lib/lots";
 import LotManager from "./LotManager";
+import MoveProductDialog from "./MoveProductDialog";
 import { useOptionalData } from "@/contexts/DataContext";
 import { useDebounce } from "@/hooks/use-debounce";
 import ProductDetailDialog from './ProductDetailDialog';
@@ -81,6 +83,27 @@ const SEARCH_RESULT_BATCH = 80;
 const SEARCH_RESULT_INCREMENT = 60;
 
 
+type ShortageSort =
+  | 'stock-asc' | 'stock-desc' | 'name-asc' | 'name-desc' | 'supplier' | 'category' | 'location'
+  | 'sales-desc' | 'last-order-recent' | 'last-order-old' | 'purchase-desc' | 'selling-desc' | 'margin-asc';
+
+/** Tris proposés dans la vue « Ruptures ». */
+const SHORTAGE_SORTS: [ShortageSort, string][] = [
+  ['stock-asc', "Stock : le plus bas d'abord"],
+  ['stock-desc', "Stock : le plus haut d'abord"],
+  ['name-asc', "Nom : A → Z"],
+  ['name-desc', "Nom : Z → A"],
+  ['supplier', "Par fournisseur"],
+  ['category', "Par catégorie"],
+  ['location', "Par emplacement"],
+  ['sales-desc', "Les plus vendus d'abord"],
+  ['last-order-recent', "Commandés récemment d'abord"],
+  ['last-order-old', "Commandés il y a longtemps d'abord"],
+  ['purchase-desc', "Prix d'achat : le plus cher d'abord"],
+  ['selling-desc', "Prix de vente : le plus cher d'abord"],
+  ['margin-asc', "Marge : la plus faible d'abord"],
+];
+
 export default function ProductList({
   products,
   orders,
@@ -119,6 +142,20 @@ export default function ProductList({
   const [viewMode, setViewMode] = useState<ViewMode>('category');
   const [openAccordions, setOpenAccordions] = useState<string[]>([]);
   const [zoomedProduct, setZoomedProduct] = useState<Product | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  // Lien de notification « ?product=… » (retour en stock, changement de prix) : ouvre la fiche du produit.
+  const searchParams = useSearchParams();
+  const router = useRouter();
+  const productParam = searchParams.get("product");
+  useEffect(() => {
+    if (!productParam) return;
+    const linked = products.find((p) => p.id === productParam);
+    if (!linked) return;
+    setZoomedProduct(linked);
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("product");
+    router.replace(`/?${params.toString()}`, { scroll: false });
+  }, [productParam, products, searchParams, router]);
   const [locationEditProduct, setLocationEditProduct] = useState<Product | null>(null);
   const [editData, setEditData] = useState<{location: string, stock: number | string, dlc?: Date, aisle?: string, rack?: number, height?: number}>({location: "", stock: ""});
   const [isConfirmCloseOpen, setIsConfirmCloseOpen] = useState(false);
@@ -129,6 +166,7 @@ export default function ProductList({
   const searchResultsContainerRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const [inactiveSortOrder, setInactiveSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [shortageSort, setShortageSort] = useState<ShortageSort>('stock-asc');
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [isPriceTagGeneratorOpen, setIsPriceTagGeneratorOpen] = useState(false);
 
@@ -204,7 +242,27 @@ export default function ProductList({
     const activeProducts = products.filter(product => !product.isStandby);
 
     if (viewMode === 'shortage') {
-      return activeProducts.filter(product => product.stock <= lowStockThreshold).sort((a, b) => a.stock - b.stock);
+      const supplierName = new Map(suppliers.map(s => [s.id, s.name]));
+      const locationName = new Map(locations.map(l => [l.id, l.name]));
+      const text = (v?: string) => (v ?? '￿').toLocaleLowerCase('fr');
+      const sold = (p: Product) => productStats.deliveredUnits[p.id] ?? 0;
+      const lastOrder = (p: Product) => productLastOrderDates.get(p.id) ?? '';
+      const compare: Record<ShortageSort, (a: Product, b: Product) => number> = {
+        'stock-asc': (a, b) => a.stock - b.stock,
+        'stock-desc': (a, b) => b.stock - a.stock,
+        'name-asc': (a, b) => a.name.localeCompare(b.name, 'fr'),
+        'name-desc': (a, b) => b.name.localeCompare(a.name, 'fr'),
+        supplier: (a, b) => text(supplierName.get(a.supplierId ?? '')).localeCompare(text(supplierName.get(b.supplierId ?? ''))) || a.stock - b.stock,
+        category: (a, b) => text(a.category).localeCompare(text(b.category)) || text(a.subCategory).localeCompare(text(b.subCategory)) || a.stock - b.stock,
+        location: (a, b) => text(locationName.get(a.locationId ?? '')).localeCompare(text(locationName.get(b.locationId ?? ''))) || (a.aisle ?? '').localeCompare(b.aisle ?? '') || (a.rack ?? 0) - (b.rack ?? 0),
+        'sales-desc': (a, b) => sold(b) - sold(a),
+        'last-order-recent': (a, b) => lastOrder(b).localeCompare(lastOrder(a)),
+        'last-order-old': (a, b) => (lastOrder(a) || '9999').localeCompare(lastOrder(b) || '9999'),
+        'purchase-desc': (a, b) => (b.purchasePrice ?? -1) - (a.purchasePrice ?? -1),
+        'selling-desc': (a, b) => (b.sellingPrice ?? -1) - (a.sellingPrice ?? -1),
+        'margin-asc': (a, b) => (a.margin ?? 999) - (b.margin ?? 999),
+      };
+      return activeProducts.filter(product => product.stock <= lowStockThreshold).sort(compare[shortageSort]);
     }
 
     if (viewMode === 'dlc') {
@@ -268,7 +326,7 @@ export default function ProductList({
     }
 
     return activeProducts;
-  }, [products, viewMode, productLastOrderDates, inactiveSortOrder, topProducts, lowStockThreshold, dlcWarningDays, lowMarginThreshold, inactiveAfterDays]);
+  }, [products, viewMode, productLastOrderDates, inactiveSortOrder, shortageSort, suppliers, locations, productStats, topProducts, lowStockThreshold, dlcWarningDays, lowMarginThreshold, inactiveAfterDays]);
 
   const filteredProducts = useMemo(() => {
     const trimmedSearch = deferredSearchTerm.trim();
@@ -614,7 +672,15 @@ export default function ProductList({
                                Marge: {margin.toFixed(2)}%
                             </Badge>
                         )}
-                        {viewMode === 'inactive' && (
+                        {viewMode === 'shortage' && (
+                <Select value={shortageSort} onValueChange={(v) => setShortageSort(v as ShortageSort)}>
+                    <SelectTrigger className="h-9 w-56 shrink-0" aria-label="Trier les ruptures"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                        {SHORTAGE_SORTS.map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                    </SelectContent>
+                </Select>
+            )}
+            {viewMode === 'inactive' && (
                             <Badge variant="outline">
                                 {lastOrderDate 
                                     ? `Dern. cmd/livr. : il y a ${formatDistanceToNow(parseISO(lastOrderDate), { addSuffix: false, locale: fr })}`
@@ -942,6 +1008,11 @@ export default function ProductList({
           <Button variant="outline" size="icon" className="h-11 w-11 shrink-0" onClick={() => setIsScannerOpen(true)} aria-label="Scanner un produit">
             <ScanLine className="h-5 w-5" />
           </Button>
+          {canModifyStock && (
+            <Button variant="outline" className="h-11 shrink-0 px-3" onClick={() => setMoveOpen(true)} aria-label="Déplacer un produit" title="Déplacer un produit (bip produit, bip emplacement)">
+              <MapPin className="h-5 w-5 sm:mr-2" /><span className="hidden sm:inline">Déplacer</span>
+            </Button>
+          )}
           {canModify && (
             <div className="flex shrink-0 items-center gap-2">
               <Button variant="outline" className="hidden h-11 px-3 sm:inline-flex" onClick={() => setIsPriceTagGeneratorOpen(true)}>
@@ -1201,6 +1272,7 @@ export default function ProductList({
             </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      <MoveProductDialog open={moveOpen} onOpenChange={setMoveOpen} products={products} locations={locations} onMoved={() => void dataContext?.refresh.products()} />
       <PriceTagGenerator
         isOpen={isPriceTagGeneratorOpen}
         onOpenChange={setIsPriceTagGeneratorOpen}
