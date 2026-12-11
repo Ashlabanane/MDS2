@@ -4,6 +4,7 @@ import "./globals.css";
 import { Toaster } from "@/components/ui/toaster";
 import { AuthProvider } from "@/contexts/AuthContext";
 import ServiceWorkerRegister from "@/components/pwa/ServiceWorkerRegister";
+import IosZoomGuard from "@/components/pwa/IosZoomGuard";
 
 // Police auto-hébergée au build : aucune requête vers Google au chargement.
 const inter = Inter({ subsets: ["latin"], display: "swap", variable: "--font-body" });
@@ -20,9 +21,8 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  // Pas de zoom (pincement ou focus d'un champ) : l'application s'utilise au téléphone en entrepôt.
-  maximumScale: 1,
-  userScalable: false,
+  // Pas de maximum-scale / user-scalable ici : sur iPhone ils laissent la page bloquée zoomée après le clavier.
+  // Le zoom est empêché par IosZoomGuard, les champs en 16 px et touch-action (globals.css).
   themeColor: "#2563eb",
 };
 
@@ -34,6 +34,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           {children}
           <Toaster />
           <ServiceWorkerRegister />
+          <IosZoomGuard />
         </AuthProvider>
       </body>
     </html>

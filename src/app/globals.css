@@ -109,8 +109,16 @@
   }
 }
 
-/* Sous 16 px, iOS zoome sur le champ touché : on l'impose, même face aux classes text-sm. */
-@media (max-width: 768px) {
+/* Pas de zoom au double tap, pas de grossissement du texte en tournant le téléphone. */
+html {
+  touch-action: manipulation;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* Sous 16 px, iOS zoome sur le champ touché : on l'impose sur tout écran tactile
+   (iPhone en paysage et iPad compris), même face aux classes text-sm. */
+@media (pointer: coarse) {
   input,
   select,
   textarea {
