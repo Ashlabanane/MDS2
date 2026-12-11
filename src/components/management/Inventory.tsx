@@ -2,15 +2,14 @@
 
 "use client";
 
-import { useState, useMemo } from 'react';
-import type { Product, Location, Supplier } from '@/lib/types';
+import { useState, useMemo, useEffect } from 'react';
+import type { Product, Location, Supplier, Category, Rayon, ProductInput } from '@/lib/types';
 import Image from "next/image";
-import jsPDF from "jspdf";
-import "jspdf-autotable";
+import { runAction } from "@/lib/action";
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle,  DialogFooter } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
@@ -19,7 +18,6 @@ import { Archive, Check, Download, ClipboardCheck, ZoomIn } from 'lucide-react';
 import { DlcPicker } from '../products/StockEditDialog';
 import { parseISO } from 'date-fns';
 import { Badge } from '../ui/badge';
-import { getPriceHT } from '@/lib/utils';
 import ProductDetailDialog from '../products/ProductDetailDialog';
 import ProductForm from '../products/ProductForm';
 
@@ -28,15 +26,29 @@ type InventoryProps = {
   products: Product[];
   locations: Location[];
   suppliers: Supplier[];
-  onUpdateProductDetails: (productId: string, updates: Partial<Product>) => void;
+  onUpdateProductDetails: (productId: string, updates: Partial<Product> & { movementType?: "adjustment" | "inventory" }) => void;
   onUpdateProduct: (product: Product, newImage?: string) => void;
   onDeleteProduct: (productId: string) => void;
-  categories: any[];
-  rayons: any[];
+  categories: Category[];
+  rayons: Rayon[];
 };
 
 export default function Inventory({ products, locations, suppliers, onUpdateProductDetails, onUpdateProduct, onDeleteProduct, categories, rayons }: InventoryProps) {
-  const [inventoriedItems, setInventoriedItems] = useState<Set<string>>(new Set());
+  // Les produits déjà comptés sont conservés sur l'appareil (reprise possible après rechargement).
+  const [inventoriedItems, setInventoriedItems] = useState<Set<string>>(() => {
+    try {
+      return new Set(JSON.parse(localStorage.getItem("mds-inventory-done") ?? "[]") as string[]);
+    } catch {
+      return new Set();
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("mds-inventory-done", JSON.stringify([...inventoriedItems]));
+    } catch {
+      // stockage indisponible
+    }
+  }, [inventoriedItems]);
   const [editProduct, setEditProduct] = useState<Product | null>(null);
   const [editData, setEditData] = useState<{ location: string, stock: number | string, dlc?: Date }>({ location: "", stock: "" });
   const [zoomedProduct, setZoomedProduct] = useState<Product | null>(null);
@@ -83,9 +95,9 @@ export default function Inventory({ products, locations, suppliers, onUpdateProd
     setProductToEditInForm(product);
   };
   
-  const handleSaveProduct = (productData: Omit<Product, 'id' | 'image'>, newImage?: string) => {
+  const handleSaveProduct = (productData: ProductInput, newImage?: string) => {
     if (productToEditInForm) {
-      onUpdateProduct({ ...productToEditInForm, ...productData }, newImage);
+      onUpdateProduct({ ...productToEditInForm, ...productData } as Product, newImage);
       setProductToEditInForm(null);
     }
   };
@@ -97,144 +109,29 @@ export default function Inventory({ products, locations, suppliers, onUpdateProd
 
   const handleSaveEdit = () => {
     if (editProduct) {
-      onUpdateProductDetails(editProduct.id, { 
-        locationId: editData.location, 
-        stock: Number(editData.stock), 
-        dlc: editData.dlc?.toISOString() 
+      const newStock = Number(editData.stock);
+      onUpdateProductDetails(editProduct.id, {
+        locationId: editData.location || undefined,
+        ...(newStock !== editProduct.stock && !isNaN(newStock) ? { stock: newStock, movementType: "inventory" as const } : {}),
+        dlc: editData.dlc ? editData.dlc.toISOString() : undefined,
       });
       setEditProduct(null);
     }
   };
   
-  const isInventoryComplete = inventoriedItems.size > 0;
 
-  const generatePdf = () => {
+  const generatePdf = async () => {
     const productsToInclude = products.filter(p => inventoriedItems.has(p.id) && p.stock > 0);
-
     if (productsToInclude.length === 0) {
-        return;
+      await runAction(async () => { throw new Error("Aucun produit compté avec du stock : cochez les produits inventoriés."); });
+      return;
     }
-
-    const doc = new jsPDF();
-    
-    const groupedBySupplier = productsToInclude.reduce((acc, product) => {
-        const supplierName = suppliers.find(s => s.id === product.supplierId)?.name || 'Fournisseur non spécifié';
-        if (!acc[supplierName]) {
-            acc[supplierName] = [];
-        }
-        acc[supplierName].push(product);
-        return acc;
-    }, {} as Record<string, Product[]>);
-
-    let summaryData: { supplierName: string, totalHT: number, totalHT55: number, totalHT20: number }[] = [];
-    let isFirstPage = true;
-
-    for (const supplierName in groupedBySupplier) {
-        if (!isFirstPage) {
-            doc.addPage();
-        }
-        
-        doc.setFontSize(18);
-        doc.text("Inventaire de Fin d'Année", 14, 22);
-        doc.setFontSize(11);
-        doc.text(`Date: ${new Date().toLocaleDateString()}`, 14, 30);
-
-        doc.setFontSize(14);
-        doc.text(`Fournisseur: ${supplierName}`, 14, 45);
-
-        const tableColumn = ["Produit", "Stock", "Prix Achat HT", "Valeur Achat HT"];
-        const tableRows: any[] = [];
-        
-        let supplierTotalHT = 0;
-        let supplierTotalHT55 = 0;
-        let supplierTotalHT20 = 0;
-        
-        groupedBySupplier[supplierName].forEach(product => {
-            const purchasePriceHT = product.purchasePrice || 0;
-            const stockUnits = product.isPack ? product.stock * (product.packQuantity || 1) : product.stock;
-            const stockValueHT = stockUnits * purchasePriceHT;
-
-            supplierTotalHT += stockValueHT;
-            
-            if (product.tva === '5.5') {
-                supplierTotalHT55 += stockValueHT;
-            } else if (product.tva === '20') {
-                supplierTotalHT20 += stockValueHT;
-            }
-
-            tableRows.push([
-                product.name.toUpperCase(),
-                product.isPack ? `${product.stock.toFixed(2)} (${stockUnits} u.)` : product.stock,
-                `${purchasePriceHT.toFixed(2)} €`,
-                `${stockValueHT.toFixed(2)} €`,
-            ]);
-        });
-
-        (doc as any).autoTable({
-            head: [tableColumn],
-            body: tableRows,
-            startY: 50,
-            theme: 'grid',
-        });
-
-        let finalY = (doc as any).lastAutoTable.finalY || 50;
-        if (finalY > 240) { doc.addPage(); finalY = 20; }
-
-        doc.setFontSize(12);
-        doc.setFont('helvetica', 'bold');
-        doc.text('Total pour ce fournisseur:', 14, finalY + 10);
-        doc.setFontSize(10);
-        doc.setFont('helvetica', 'normal');
-        
-        finalY += 17;
-        doc.text(`Total HT (TVA 5.5%): ${supplierTotalHT55.toFixed(2)} €`, 14, finalY);
-        finalY += 7;
-        doc.text(`Total HT (TVA 20%): ${supplierTotalHT20.toFixed(2)} €`, 14, finalY);
-        finalY += 7;
-        doc.setFont('helvetica', 'bold');
-        doc.text(`Total Achat HT: ${supplierTotalHT.toFixed(2)} €`, 14, finalY);
-
-        summaryData.push({ supplierName, totalHT: supplierTotalHT, totalHT55: supplierTotalHT55, totalHT20: supplierTotalHT20 });
-        isFirstPage = false;
-    }
-
-    // Summary Page
-    doc.addPage();
-    doc.setFontSize(18);
-    doc.text("Récapitulatif de l'Inventaire", 14, 22);
-    
-    const summaryTableHead = ["Fournisseur", "Total Achat HT"];
-    const summaryTableBody = summaryData.map(s => [s.supplierName, `${s.totalHT.toFixed(2)} €`]);
-
-    (doc as any).autoTable({
-        head: [summaryTableHead],
-        body: summaryTableBody,
-        startY: 30,
-        theme: 'grid',
-    });
-
-    let finalY = (doc as any).lastAutoTable.finalY || 30;
-
-    const grandTotalHT = summaryData.reduce((acc, s) => acc + s.totalHT, 0);
-    const grandTotalHT55 = summaryData.reduce((acc, s) => acc + s.totalHT55, 0);
-    const grandTotalHT20 = summaryData.reduce((acc, s) => acc + s.totalHT20, 0);
-
-    doc.setFontSize(14);
-    doc.setFont('helvetica', 'bold');
-    doc.text('Total Général de l\'Inventaire', 14, finalY + 15);
-    doc.setFontSize(12);
-    doc.setFont('helvetica', 'normal');
-    
-    finalY += 22;
-    doc.text(`Total HT (TVA 5.5%): ${grandTotalHT55.toFixed(2)} €`, 14, finalY);
-    finalY += 7;
-    doc.text(`Total HT (TVA 20%): ${grandTotalHT20.toFixed(2)} €`, 14, finalY);
-    finalY += 7;
-    doc.setFont('helvetica', 'bold');
-    doc.text(`Total Achat HT: ${grandTotalHT.toFixed(2)} €`, 14, finalY);
-
-    doc.save('inventaire.pdf');
-    setInventoriedItems(new Set());
+    const ok = await runAction(async () => {
+      const { downloadInventoryPdf } = await import("@/lib/pdf/inventory");
+      await downloadInventoryPdf(productsToInclude, suppliers);
+      return true;
+    }, { error: "Génération du PDF impossible" });
+    if (ok) setInventoriedItems(new Set());
   };
 
   return (
@@ -242,7 +139,7 @@ export default function Inventory({ products, locations, suppliers, onUpdateProd
     <Card>
       <CardHeader>
         <div className="flex justify-between items-center">
-          <CardTitle className="flex items-center gap-2"><ClipboardCheck/> Inventaire</CardTitle>
+          <CardTitle className="flex items-center gap-2"><ClipboardCheck/> Inventaire <span className="text-sm font-normal text-muted-foreground">({inventoriedItems.size} / {products.length} comptés)</span></CardTitle>
            <AlertDialog>
               <AlertDialogTrigger asChild>
                 <Button><Download className="mr-2"/> Générer le PDF</Button>

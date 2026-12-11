@@ -7,14 +7,15 @@ import type { Location } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { PlusCircle, Trash2, Pencil, Users } from 'lucide-react';
+import { PlusCircle, Trash2, Pencil, Users, Barcode, Loader2 } from 'lucide-react';
+import { runAction } from '@/lib/action';
+import type { LabelLevel } from '@/lib/pdf/location-labels';
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
   DialogFooter,
-  DialogDescription,
 } from "@/components/ui/dialog";
 import {
   AlertDialog,
@@ -49,6 +50,28 @@ const defaultLocation: Partial<Omit<Location, 'id' | 'groups'>> = {
 };
 
 export default function LocationList({ locations, onAdd, onUpdate, onDelete, onUpdateGroups }: LocationListProps) {
+    const [labelsFor, setLabelsFor] = useState<Location | null>(null);
+    const [labelLevel, setLabelLevel] = useState<LabelLevel>('slot');
+    const [printing, setPrinting] = useState(false);
+    const printLabels = async () => {
+        if (!labelsFor) return;
+        setPrinting(true);
+        const ok = await runAction(async () => {
+            const { downloadLocationLabelsPdf } = await import('@/lib/pdf/location-labels');
+            await downloadLocationLabelsPdf(labelsFor, labelLevel);
+            return true;
+        }, { error: 'Génération des étiquettes impossible' });
+        setPrinting(false);
+        if (ok) setLabelsFor(null);
+    };
+    const labelCount = (l: Location, level: LabelLevel) => {
+        const a = l.aisleCount || 0, r = l.rackCount || 0, h = l.heightCount || 0;
+        if (level === 'location' || !a) return 1;
+        if (level === 'aisle' || !r) return a;
+        if (level === 'rack' || !h) return a * r;
+        return a * r * h;
+    };
+
     const [isFormOpen, setIsFormOpen] = useState(false);
     const [locationToEdit, setLocationToEdit] = useState<Location | null>(null);
     const [formData, setFormData] = useState<Partial<Omit<Location, 'id' | 'groups'>>>(defaultLocation);
@@ -152,6 +175,9 @@ export default function LocationList({ locations, onAdd, onUpdate, onDelete, onU
                     </div>
                 </div>
                 <div className="flex gap-2">
+                    <Button variant="ghost" size="icon" onClick={() => { setLabelsFor(location); setLabelLevel(location.heightCount ? 'slot' : location.rackCount ? 'rack' : location.aisleCount ? 'aisle' : 'location'); }} aria-label={`Étiquettes code-barres de ${location.name}`} title="Étiquettes code-barres">
+                        <Barcode className="h-4 w-4" />
+                    </Button>
                     <Button variant="ghost" size="icon" onClick={() => handleOpenForm(location)}>
                         <Pencil className="h-4 w-4" />
                     </Button>
@@ -239,8 +265,35 @@ export default function LocationList({ locations, onAdd, onUpdate, onDelete, onU
         </AlertDialogContent>
       </AlertDialog>
     </Card>
+      <Dialog open={!!labelsFor} onOpenChange={(open) => !open && setLabelsFor(null)}>
+        <DialogContent>
+            <DialogHeader>
+                <DialogTitle>Étiquettes code-barres – {labelsFor?.name}</DialogTitle>
+            </DialogHeader>
+            <p className="text-sm text-muted-foreground">À coller sur les racks : on les bipe pour déplacer un produit (Produits → Déplacer).</p>
+            <div className="grid gap-2">
+                {labelsFor && ([
+                    ['location', "L'emplacement seul"],
+                    ['aisle', 'Une par allée'],
+                    ['rack', 'Une par rack (allée + rack)'],
+                    ['slot', 'Une par case (allée + rack + hauteur)'],
+                ] as [LabelLevel, string][]).map(([level, text]) => (
+                    <Button key={level} type="button" variant={labelLevel === level ? 'default' : 'outline'} className="justify-between" onClick={() => setLabelLevel(level)}>
+                        <span>{text}</span>
+                        <span className="text-xs opacity-80">{labelCount(labelsFor, level)} étiquette(s)</span>
+                    </Button>
+                ))}
+            </div>
+            <DialogFooter>
+                <Button variant="secondary" onClick={() => setLabelsFor(null)}>Annuler</Button>
+                <Button onClick={() => void printLabels()} disabled={printing}>
+                    {printing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Barcode className="mr-2 h-4 w-4" />}Télécharger le PDF
+                </Button>
+            </DialogFooter>
+        </DialogContent>
+      </Dialog>
     {isGroupManagerOpen && 
-        <LocationGroupManager 
+      <LocationGroupManager 
             isOpen={isGroupManagerOpen}
             onOpenChange={setIsGroupManagerOpen}
             locations={locations}

@@ -2,6 +2,7 @@
 
 "use client";
 
+import { lotLabel, lotViews } from "@/lib/lots";
 import * as React from "react";
 import type { Product, Location, Supplier } from "@/lib/types";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
@@ -11,17 +12,6 @@ import { Badge } from "@/components/ui/badge";
 import { Package, Warehouse, Users, CalendarClock, Pencil, Send } from "lucide-react";
 import { format, parseISO } from "date-fns";
 import { useAuth } from "@/hooks/useAuth";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 
@@ -170,6 +160,21 @@ export default function ProductDetailDialog({
                         ? format(parseISO(product.dlc), "dd/MM/yyyy")
                         : "Non spécifié"}
                     </div>
+                    {!!product.lots?.length && (
+                      <div>
+                        <strong>Lots :</strong>
+                        <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                          {lotViews(product)
+                            .filter((lot) => lot.quantity > 0)
+                            .map((lot) => (
+                              <li key={lot.key}>
+                                {lot.quantity} · {lotLabel(lot, locations)}
+                                {lot.main ? " (principal)" : ""}
+                              </li>
+                            ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
                   <div className="space-y-2">
                     <p>

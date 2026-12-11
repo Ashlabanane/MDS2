@@ -5,7 +5,8 @@
 import React, { useState, useMemo } from "react";
 import type { Reception, ReceptionStatus, Product, Supplier, ReceptionItem, Location, Category, Rayon, Order } from "@/lib/types";
 import { Button } from "@/components/ui/button";
-import { Plus, Eye, Pencil, Trash2, Undo, Download, AlertTriangle } from "lucide-react";
+import { ArrowDownToLine, Plus, Pencil, Trash2, Undo, Download } from "lucide-react";
+import QuickStockInDialog from "./QuickStockDialog";
 import ReceptionForm from "./ReceptionForm";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "../ui/card";
@@ -17,10 +18,7 @@ import Image from "next/image";
 import { ScrollArea } from "../ui/scroll-area";
 import { format } from "date-fns";
 import ReceptionPreparationDialog from "./ReceptionPreparationDialog";
-import jsPDF from "jspdf";
-import "jspdf-autotable";
-import JsBarcode from 'jsbarcode';
-import { getPriceHT, calculateMargin } from "@/lib/utils";
+import { runAction } from "@/lib/action";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 
 type ReceptionListProps = {
@@ -39,13 +37,16 @@ type ReceptionListProps = {
   onDeleteReception: (receptionId: string) => void;
   onUpdateProduct: (product: Product, newImage?: string) => void;
   onDeleteProduct: (productId: string) => void;
-  onAddProduct: (product: Omit<Product, 'id' | 'image' | 'stock'>, newImage?: string, initialStock?: number) => Promise<Product | undefined>;
+  onAddProduct: (product: import("@/lib/types").ProductInput, newImage?: string, initialStock?: number) => Promise<Product | undefined>;
   onDemandProduct: (product: Product, quantity: number) => void;
   onAddToCart: (productId: string, quantity: number, orderAsUnits: boolean) => void;
+  /** Après une entrée de stock rapide. */
+  onStockMoved?: () => void;
 };
 
 const ALL_TABS: ReceptionStatus[] = ['Demande', 'En attente', 'Préparation', 'Validé'];
 const DEPOT_TABS: ReceptionStatus[] = ['Préparation', 'Validé'];
+const TAB_LABELS: Partial<Record<ReceptionStatus, string>> = { Demande: 'Demandes', 'Préparation': 'À pointer', 'Validé': 'Validées' };
 
 function ReceptionListComponent({
   receptions,
@@ -66,6 +67,7 @@ function ReceptionListComponent({
   onAddProduct,
   onDemandProduct,
   onAddToCart,
+  onStockMoved,
 }: ReceptionListProps) {
   const { userRole } = useAuth();
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -75,6 +77,7 @@ function ReceptionListComponent({
   const [receptionToEdit, setReceptionToEdit] = useState<Reception | null>(null);
   const [receptionToPrepare, setReceptionToPrepare] = useState<Reception | null>(null);
   const [formInitialStatus, setFormInitialStatus] = useState<ReceptionStatus>('Demande');
+  const [quickInOpen, setQuickInOpen] = useState(false);
 
 
   const handleEdit = (reception: Reception) => {
@@ -94,69 +97,12 @@ function ReceptionListComponent({
     onPriceValidation(reception);
   };
   
-  const generateRecapPdf = (reception: Reception) => {
-    const doc = new jsPDF();
-    
-    const firstProduct = products.find(p => p.id === reception.items[0]?.productId);
-    const supplierName = firstProduct ? suppliers.find(s => s.id === firstProduct.supplierId)?.name || 'Fournisseur non spécifié' : 'Fournisseur non spécifié';
-
-    doc.text(`Récapitulatif de Réception #${reception.id.slice(0, 5)}`, 14, 15);
-    doc.setFontSize(12);
-    doc.text(`Fournisseur: ${supplierName}`, 14, 22);
-    doc.text(`Date: ${new Date(reception.date).toLocaleDateString()}`, 14, 29);
-
-    const tableColumn = ["Produit", "Qté Demandée", "Qté Reçue", "PA HT", "PV HT", "PV TTC", "Marge", "Code-barres"];
-    const tableRows = reception.items.map(item => {
-        const product = products.find(p => p.id === item.productId);
-        const purchasePrice = item.purchasePrice ?? product?.purchasePrice ?? 0;
-        const sellingPrice = item.sellingPrice ?? product?.sellingPrice ?? 0;
-        const tva = product?.tva;
-        const sellingPriceHT = getPriceHT(sellingPrice, tva);
-        const margin = calculateMargin(sellingPrice, purchasePrice, tva);
-
-        return [
-            item.productName.toUpperCase(),
-            item.quantity.toString(),
-            (item.receivedQuantity ?? 'N/A').toString(),
-            `${purchasePrice.toFixed(2)}€`,
-            `${sellingPriceHT.toFixed(2)}€`,
-            `${sellingPrice.toFixed(2)}€`,
-            margin ? `${margin.toFixed(2)}%` : 'N/A',
-            product?.barcode1 || '',
-        ];
-    });
-
-    (doc as any).autoTable({
-        head: [tableColumn],
-        body: tableRows,
-        startY: 35,
-        didDrawCell: (data: any) => {
-            if (data.section === 'body' && data.column.index === 7) {
-                const barcodeValue = data.cell.raw;
-                if (barcodeValue) {
-                    const canvas = document.createElement('canvas');
-                    try {
-                        JsBarcode(canvas, barcodeValue, {
-                            format: "CODE128",
-                            height: 40,
-                            width: 1.5,
-                            displayValue: true,
-                            fontSize: 12,
-                            margin: 0,
-                        });
-                        const barcodeDataUrl = canvas.toDataURL("image/png");
-                        doc.addImage(barcodeDataUrl, 'PNG', data.cell.x + 2, data.cell.y + 2, data.cell.width - 4, data.cell.height - 4);
-                    } catch (e) {
-                        console.error('Barcode generation error:', e);
-                        doc.text(String(barcodeValue), data.cell.x + data.cell.width / 2, data.cell.y + data.cell.height / 2, { align: 'center', baseline: 'middle' });
-                    }
-                }
-            }
-        },
-    });
-
-    doc.save(`recap_reception_${reception.id.slice(0, 5)}.pdf`);
-  };
+  const generateRecapPdf = (reception: Reception) =>
+    runAction(async () => {
+      const { downloadReceptionRecapPdf } = await import("@/lib/pdf/receptions");
+      await downloadReceptionRecapPdf(reception, products, suppliers);
+      return true;
+    }, { error: "Génération du PDF impossible" });
 
   const hasPriceChanges = (reception: Reception) => {
     return reception.items.some(item => {
@@ -173,8 +119,12 @@ function ReceptionListComponent({
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-semibold">Bons de Réception</h2>
+        <div className="flex flex-wrap gap-2">
+        <Button variant="outline" className="border-emerald-300 text-emerald-800 hover:bg-emerald-50" onClick={() => setQuickInOpen(true)}>
+          <ArrowDownToLine className="mr-2 h-4 w-4" /> Entrée rapide
+        </Button>
         <DropdownMenu>
             <DropdownMenuTrigger asChild>
                 <Button>
@@ -190,68 +140,89 @@ function ReceptionListComponent({
                 </DropdownMenuItem>
             </DropdownMenuContent>
         </DropdownMenu>
+        </div>
       </div>
+      <QuickStockInDialog
+        open={quickInOpen}
+        onOpenChange={setQuickInOpen}
+        products={products}
+        locations={locations}
+        onDone={() => onStockMoved?.()}
+      />
 
       <Tabs value={activeTab} onValueChange={(value) => setActiveTab(value as ReceptionStatus)}>
-        <TabsList className={`grid w-full ${TABS.length === 4 ? 'grid-cols-4' : (TABS.length === 2 ? 'grid-cols-2' : 'grid-cols-3')}`}>
-          {TABS.map(tab => (
-            <TabsTrigger key={tab} value={tab}>{tab}</TabsTrigger>
-          ))}
+        <TabsList className="grid h-auto w-full" style={{ gridTemplateColumns: `repeat(${TABS.length}, minmax(0, 1fr))` }}>
+          {TABS.map(tab => {
+            const count = receptions.filter(r => r.status === tab).length;
+            return (
+              <TabsTrigger key={tab} value={tab} className="gap-1 px-1 text-xs sm:text-sm">
+                <span className="truncate">{TAB_LABELS[tab] ?? tab}</span>
+                {count > 0 && tab !== 'Validé' && <span className="rounded-full bg-muted-foreground/15 px-1.5 text-[11px] tabular-nums">{count}</span>}
+              </TabsTrigger>
+            );
+          })}
         </TabsList>
-        <div className="mt-6">
+        <div className="mt-4">
             {filteredReceptions.length > 0 ? (
-                <div className="space-y-4">
-                {filteredReceptions.map((reception) => (
-                    <Card key={reception.id}>
-                        <CardHeader>
-                            <div className="flex justify-between items-start">
-                                <div>
-                                    <CardTitle>Réception {reception.name ? reception.name.toUpperCase() : `#${reception.id.slice(0,5)}`}</CardTitle>
-                                    <CardDescription>
-                                        Créé par {reception.creator} le {new Date(reception.date).toLocaleDateString()}
-                                    </CardDescription>
-                                </div>
-                                <Badge variant={reception.isPartial ? 'destructive' : 'default'}>{reception.status}</Badge>
+                <div className="grid gap-3 lg:grid-cols-2">
+                {filteredReceptions.map((reception) => {
+                    const editable = reception.status === 'Demande' || reception.status === 'En attente';
+                    const priceCount = reception.items.filter(i => i.purchasePrice !== undefined || i.sellingPrice !== undefined).length;
+                    return (
+                    <Card key={reception.id} className="flex flex-col">
+                        <CardHeader className="space-y-1 p-4 pb-2">
+                            <div className="flex items-start justify-between gap-2">
+                                <CardTitle className="min-w-0 break-words text-lg leading-tight">{reception.name ? reception.name.toUpperCase() : `Réception n°${reception.number ?? reception.id.slice(0,5)}`}</CardTitle>
+                                <Badge variant={reception.isPartial ? 'destructive' : 'secondary'} className="shrink-0">{reception.isPartial ? 'Partielle' : reception.status}</Badge>
                             </div>
+                            <CardDescription>
+                                {reception.creator} · {new Date(reception.date).toLocaleDateString('fr-FR')} · {reception.items.length} produit{reception.items.length > 1 ? 's' : ''}
+                                {priceCount > 0 && editable && <span className="text-amber-700"> · {priceCount} prix modifié{priceCount > 1 ? 's' : ''}</span>}
+                            </CardDescription>
                         </CardHeader>
-                        <CardContent>
-                            <h4 className="font-semibold mb-2">Produits ({reception.items.length}):</h4>
-                            <ul className="list-disc pl-5 text-sm text-muted-foreground">
+                        <CardContent className="flex-1 px-4 pb-3">
+                            <ul className="space-y-0.5 text-sm text-muted-foreground">
                                 {reception.items.slice(0,3).map((item, index) => (
-                                    <li key={index}>{item.productName.toUpperCase()} - Qté: {item.quantity}</li>
+                                    <li key={index} className="flex justify-between gap-3">
+                                        <span className="truncate">{item.productName.toUpperCase()}</span>
+                                        <span className="shrink-0 font-medium tabular-nums text-foreground">× {item.receivedQuantity ?? item.quantity}</span>
+                                    </li>
                                 ))}
-                                {reception.items.length > 3 && <li>... et {reception.items.length - 3} autre(s)</li>}
+                                {reception.items.length > 3 && <li className="text-xs">+ {reception.items.length - 3} autre{reception.items.length - 3 > 1 ? 's' : ''}</li>}
                             </ul>
+                            {reception.note && <p className="mt-2 line-clamp-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">{reception.note}</p>}
                         </CardContent>
-                        <CardFooter className="flex flex-col sm:flex-row justify-end gap-2 flex-wrap items-stretch sm:items-center">
-                             {(reception.status === 'Demande' || reception.status === 'En attente') && (
+                        <CardFooter className="flex items-center gap-1 border-t p-2 pl-3">
+                            {editable && (
                                 <>
-                                 <Button variant="outline" className="w-full sm:w-auto" size="sm" onClick={() => handleEdit(reception)}>
+                                
+                                {(
+                                    <AlertDialog>
+                                        <AlertDialogTrigger asChild>
+                                            <Button variant="ghost" size="icon" className="h-10 w-10 text-muted-foreground hover:text-destructive" aria-label="Supprimer le bon"><Trash2 className="h-4 w-4" /></Button>
+                                        </AlertDialogTrigger>
+                                        <AlertDialogContent>
+                                            <AlertDialogHeader><AlertDialogTitle>Supprimer ce bon ?</AlertDialogTitle><AlertDialogDescription>Le bon et sa liste de produits seront définitivement supprimés. Le stock n'est pas modifié.</AlertDialogDescription></AlertDialogHeader>
+                                            <AlertDialogFooter><AlertDialogCancel>Annuler</AlertDialogCancel><AlertDialogAction onClick={() => onDeleteReception(reception.id)}>Supprimer</AlertDialogAction></AlertDialogFooter>
+                                        </AlertDialogContent>
+                                    </AlertDialog>
+                                )}
+                                <Button variant="ghost" className="h-10" onClick={() => handleEdit(reception)}>
                                     <Pencil className="mr-2 h-4 w-4"/> Modifier
-                                 </Button>
-                                  <AlertDialog>
+                                </Button>
+                                <AlertDialog>
                                     <AlertDialogTrigger asChild>
-                                        <Button variant="destructive" className="w-full sm:w-auto" size="sm"><Trash2 className="mr-2 h-4 w-4" /> Supprimer</Button>
-                                    </AlertDialogTrigger>
-                                    <AlertDialogContent>
-                                        <AlertDialogHeader><AlertDialogTitle>Êtes-vous sûr ?</AlertDialogTitle><AlertDialogDescription>Cette action est irréversible et supprimera ce bon de réception.</AlertDialogDescription></AlertDialogHeader>
-                                        <AlertDialogFooter><AlertDialogCancel>Annuler</AlertDialogCancel><AlertDialogAction onClick={() => onDeleteReception(reception.id)}>Supprimer</AlertDialogAction></AlertDialogFooter>
-                                    </AlertDialogContent>
-                                  </AlertDialog>
-                                  <AlertDialog>
-                                    <AlertDialogTrigger asChild>
-                                        <Button className="w-full sm:w-auto">
-                                            {reception.status === 'Demande' ? "Transférer en 'En attente'" : 'Valider la Réception'}
+                                        <Button className="ml-auto h-10">
+                                            {reception.status === 'Demande' ? 'Passer en réception' : 'Valider'}
                                         </Button>
                                     </AlertDialogTrigger>
                                     <AlertDialogContent>
                                         <AlertDialogHeader>
-                                            <AlertDialogTitle>Confirmer l'action ?</AlertDialogTitle>
+                                            <AlertDialogTitle>{reception.status === 'Demande' ? 'Passer en bon de réception ?' : 'Valider le bon de réception ?'}</AlertDialogTitle>
                                             <AlertDialogDescription>
-                                                {reception.status === 'Demande' 
-                                                    ? "Le bon de demande passera au statut 'En attente' et pourra être complété avec les prix."
-                                                    : "Le statut de la réception passera à 'Préparation'."
-                                                }
+                                                {reception.status === 'Demande'
+                                                    ? "Le bon passe « En attente » : vous pourrez y saisir les prix d'achat à l'arrivée de la marchandise."
+                                                    : `Le bon passe en préparation pour le pointage.${priceCount ? ` Les prix de ${priceCount} produit${priceCount > 1 ? 's' : ''} seront mis à jour.` : ''}`}
                                             </AlertDialogDescription>
                                         </AlertDialogHeader>
                                         <AlertDialogFooter>
@@ -265,57 +236,56 @@ function ReceptionListComponent({
                                             }}>Confirmer</AlertDialogAction>
                                         </AlertDialogFooter>
                                     </AlertDialogContent>
-                                  </AlertDialog>
+                                </AlertDialog>
                                 </>
-                             )}
-                             {(reception.status === 'Préparation') && (
-                                <div className="flex flex-col sm:flex-row justify-end gap-2 w-full">
-                                    {userRole === 'Patron' && (
-                                        <AlertDialog>
-                                            <AlertDialogTrigger asChild>
-                                                <Button variant="destructive" className="w-full sm:w-auto" size="sm"><Trash2 className="mr-2 h-4 w-4" /> Supprimer</Button>
-                                            </AlertDialogTrigger>
-                                            <AlertDialogContent>
-                                                <AlertDialogHeader><AlertDialogTitle>Êtes-vous sûr ?</AlertDialogTitle><AlertDialogDescription>Cette action est irréversible et supprimera ce bon de réception.</AlertDialogDescription></AlertDialogHeader>
-                                                <AlertDialogFooter>
-                                                    <AlertDialogCancel>Annuler</AlertDialogCancel>
-                                                    <AlertDialogAction onClick={() => onDeleteReception(reception.id)}>Supprimer</AlertDialogAction>
-                                                </AlertDialogFooter>
-                                            </AlertDialogContent>
-                                        </AlertDialog>
-                                    )}
-                                    {userRole === 'Patron' && hasPriceChanges(reception) && (
-                                        <Button variant="outline" className="w-full sm:w-auto" size="sm" onClick={() => onPriceValidation(reception)}>
-                                            <Download className="mr-2 h-4 w-4"/> Générer PDF
-                                        </Button>
-                                    )}
-                                    <Button onClick={() => setReceptionToPrepare(reception)} className="w-full sm:w-auto">Préparer</Button>
-                                </div>
-                             )}
-                             {reception.status === 'Validé' && (
+                            )}
+                            {reception.status === 'Préparation' && (
                                 <>
-                                  <Button variant="outline" className="w-full sm:w-auto" size="sm" onClick={() => generateRecapPdf(reception)}>
+                                
+                                {userRole === 'Patron' && (
+                                    <AlertDialog>
+                                        <AlertDialogTrigger asChild>
+                                            <Button variant="ghost" size="icon" className="h-10 w-10 text-muted-foreground hover:text-destructive" aria-label="Supprimer le bon"><Trash2 className="h-4 w-4" /></Button>
+                                        </AlertDialogTrigger>
+                                        <AlertDialogContent>
+                                            <AlertDialogHeader><AlertDialogTitle>Supprimer ce bon ?</AlertDialogTitle><AlertDialogDescription>Le bon et sa liste de produits seront définitivement supprimés. Le stock n'est pas modifié.</AlertDialogDescription></AlertDialogHeader>
+                                            <AlertDialogFooter><AlertDialogCancel>Annuler</AlertDialogCancel><AlertDialogAction onClick={() => onDeleteReception(reception.id)}>Supprimer</AlertDialogAction></AlertDialogFooter>
+                                        </AlertDialogContent>
+                                    </AlertDialog>
+                                )}
+                                {userRole === 'Patron' && hasPriceChanges(reception) && (
+                                    <Button variant="ghost" className="h-10" onClick={() => onPriceValidation(reception)}>
+                                        <Download className="mr-2 h-4 w-4"/> Étiquettes
+                                    </Button>
+                                )}
+                                <Button onClick={() => setReceptionToPrepare(reception)} className="ml-auto h-10">Pointer</Button>
+                                </>
+                            )}
+                            {reception.status === 'Validé' && (
+                                <>
+                                  <Button variant="ghost" className="h-10" onClick={() => generateRecapPdf(reception)}>
                                     <Download className="mr-2 h-4 w-4"/> Récapitulatif
                                   </Button>
                                   {userRole === 'Patron' && (
                                      <AlertDialog>
                                         <AlertDialogTrigger asChild>
-                                            <Button variant="outline" className="w-full sm:w-auto" size="sm"><Undo className="mr-2 h-4 w-4"/> Annuler</Button>
+                                            <Button variant="outline" className="ml-auto h-10"><Undo className="mr-2 h-4 w-4"/> Annuler</Button>
                                         </AlertDialogTrigger>
                                         <AlertDialogContent>
-                                            <AlertDialogHeader><AlertDialogTitle>Annuler la réception ?</AlertDialogTitle><AlertDialogDescription>Cette action est irréversible et réajustera les stocks des produits concernés.</AlertDialogDescription></AlertDialogHeader>
+                                            <AlertDialogHeader><AlertDialogTitle>Annuler la réception ?</AlertDialogTitle><AlertDialogDescription>Le stock ajouté par cette réception sera retiré (mouvements inverses tracés) et la réception repassera « En attente ».</AlertDialogDescription></AlertDialogHeader>
                                             <AlertDialogFooter>
-                                                <AlertDialogCancel>Annuler</AlertDialogCancel>
+                                                <AlertDialogCancel>Revenir</AlertDialogCancel>
                                                 <AlertDialogAction onClick={() => onCancelReception(reception)}>Confirmer l'annulation</AlertDialogAction>
                                             </AlertDialogFooter>
                                         </AlertDialogContent>
                                     </AlertDialog>
                                   )}
                                 </>
-                             )}
+                            )}
                         </CardFooter>
                     </Card>
-                ))}
+                    );
+                })}
                 </div>
             ) : (
                 <p className="text-center text-muted-foreground py-10">Aucune réception dans cet état.</p>
@@ -345,7 +315,7 @@ function ReceptionListComponent({
       
       {receptionToPrepare && (
         <ReceptionPreparationDialog
-          reception={receptionToPrepare}
+          reception={receptions.find(r => r.id === receptionToPrepare.id) ?? receptionToPrepare}
           products={products}
           locations={locations}
           onClose={() => setReceptionToPrepare(null)}

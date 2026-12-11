@@ -7,7 +7,9 @@ import dynamic from 'next/dynamic';
 import { z } from "zod";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import type { Product, Category, Location, Supplier, Rayon, SecondarySupplier } from "@/lib/types";
+import type { Product, Category, Location, Supplier, Rayon, SecondarySupplier, ProductInput, Tva } from "@/lib/types";
+import { useOptionalData } from "@/contexts/DataContext";
+import { DEFAULT_SETTINGS } from "@/lib/defaults";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -48,7 +50,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Camera, AlertCircle, ScanLine, VideoOff, RefreshCw, Trash2, Calculator, Users } from "lucide-react";
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert";
 import { DlcPicker } from "./StockEditDialog";
-import { cn, calculateMargin } from "@/lib/utils";
+import {  calculateMargin } from "@/lib/utils";
 import { useAuth } from "@/hooks/useAuth";
 import MultiSupplierDialog from "./MultiSupplierDialog";
 
@@ -57,8 +59,8 @@ const BarcodeScanner = dynamic(() => import('./BarcodeScanner'), { ssr: false })
 const formSchema = z.object({
   name: z.string().min(2, { message: "Le nom doit contenir au moins 2 caractères." }),
   invoiceName: z.string().optional(),
-  category: z.string().nonempty({ message: "Veuillez sélectionner une catégorie." }),
-  subCategory: z.string().optional(),
+  categoryId: z.string().nonempty({ message: "Veuillez sélectionner une catégorie." }),
+  subCategoryId: z.string().optional(),
   stock: z.coerce.number().min(0, { message: "Le stock ne peut pas être négatif." }).default(0),
   barcode1: z.string().min(1, { message: "Le code-barres principal est requis." }),
   barcode2: z.string().optional(),
@@ -76,7 +78,7 @@ const formSchema = z.object({
   packQuantity: z.coerce.number().int().optional(),
   purchasePrice: z.coerce.number().optional(),
   sellingPrice: z.coerce.number().optional(),
-  tva: z.enum(['5.5', '20']).optional(),
+  tva: z.enum(['5.5', '10', '20']).optional(),
   weight: z.coerce.number().optional(),
   fragile: z.boolean().default(false),
   margin: z.coerce.number().optional(),
@@ -95,7 +97,7 @@ type ProductFormProps = {
   isOpen: boolean;
   setIsOpen: (isOpen: boolean) => void;
   productToEdit?: Partial<Product> | null;
-  onSave: (product: Omit<Product, 'id' | 'image' | 'secondarySuppliers'>, newImage?: string) => void;
+  onSave: (product: ProductInput, newImage?: string) => void;
   onDelete: (productId: string) => void;
   barcode?: string;
   categories: Category[];
@@ -108,8 +110,8 @@ type ProductFormProps = {
 const defaultValues: Partial<z.infer<typeof formSchema>> = { 
     name: "", 
     invoiceName: "",
-    category: "", 
-    subCategory: "", 
+    categoryId: "",
+    subCategoryId: "",
     stock: 0,
     barcode1: "",
     barcode2: "",
@@ -148,6 +150,7 @@ export default function ProductForm({
   allProducts,
 }: ProductFormProps) {
   const { userRole } = useAuth();
+  const vatRates: Tva[] = useOptionalData()?.settings.vatRates ?? DEFAULT_SETTINGS.vatRates;
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
     defaultValues: defaultValues,
@@ -162,14 +165,17 @@ export default function ProductForm({
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [hasCameraPermission, setHasCameraPermission] = useState<boolean | null>(null);
+  // Caméra allumée seulement à la demande (et jamais sur un poste sans caméra).
+  const [cameraOn, setCameraOn] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [isMultiSupplierOpen, setIsMultiSupplierOpen] = useState(false);
   const [currentSecondarySuppliers, setCurrentSecondarySuppliers] = useState<SecondarySupplier[]>([]);
   const [initialSecondarySuppliers, setInitialSecondarySuppliers] = useState<SecondarySupplier[]>([]);
   
   const mainCategories = categories.filter(c => !c.parentId);
-  const selectedCategory = form.watch("category");
-  const subCategories = categories.filter(c => c.parentId === mainCategories.find(mc => mc.name === selectedCategory)?.id);
+  const selectedCategory = form.watch("categoryId");
+  const subCategories = categories.filter(c => c.parentId === selectedCategory);
 
   const handleMarginCalculation = () => {
     const purchasePrice = form.getValues("purchasePrice");
@@ -206,6 +212,8 @@ export default function ProductForm({
         setImagePreview(productToEdit?.image || null);
         setNewImage(undefined);
         setDisplayedMargin(null);
+        setCameraOn(false);
+        setHasCameraPermission(null);
         
         const initialSuppliers = productToEdit?.secondarySuppliers || [];
         setCurrentSecondarySuppliers(initialSuppliers);
@@ -223,10 +231,33 @@ export default function ProductForm({
   const isPack = form.watch("isPack");
 
   useEffect(() => {
-    if (selectedCategory && productToEdit?.category !== selectedCategory) {
-        form.setValue("subCategory", "");
+    if (selectedCategory && productToEdit?.categoryId !== selectedCategory) {
+        form.setValue("subCategoryId", "");
     }
   }, [selectedCategory, productToEdit, form]);
+
+  /** Photo importée (galerie, appareil photo du téléphone ou fichier) : recadrée en carré 400 px comme la capture. */
+  const handleImportImage = (file?: File) => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = () => {
+      const canvas = canvasRef.current;
+      const context = canvas?.getContext("2d");
+      if (canvas && context) {
+        const size = Math.min(img.width, img.height);
+        canvas.width = 400;
+        canvas.height = 400;
+        context.drawImage(img, (img.width - size) / 2, (img.height - size) / 2, size, size, 0, 0, 400, 400);
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+        setNewImage(dataUrl);
+        setImagePreview(dataUrl);
+        setCameraOn(false);
+      }
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  };
 
   const handleCapture = () => {
     if (videoRef.current && canvasRef.current) {
@@ -251,7 +282,7 @@ export default function ProductForm({
 
   useEffect(() => {
     let stream: MediaStream | null = null;
-    if (isOpen && !imagePreview) { // Only enable camera if there's no picture
+    if (isOpen && cameraOn && !imagePreview) {
       const enableCamera = async () => {
         try {
           stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
@@ -278,7 +309,7 @@ export default function ProductForm({
         videoRef.current.srcObject = null;
       }
     };
-  }, [isOpen, imagePreview]);
+  }, [isOpen, cameraOn, imagePreview]);
   
   const handleSuppliersSave = (updatedSuppliers: {
     supplierId?: string;
@@ -298,8 +329,12 @@ export default function ProductForm({
         return;
     }
     
-    const productData = {
-      ...values,
+    const { stock, ...valuesWithoutStock } = values;
+    // Le stock n'est transmis que s'il a été modifié dans le formulaire.
+    const stockPart = productToEdit?.id && form.formState.dirtyFields.stock ? { stock: Number(stock) } : {};
+    const productData: ProductInput = {
+      ...valuesWithoutStock,
+      ...stockPart,
       packQuantity: values.isPack && values.packQuantity ? Number(values.packQuantity) : undefined,
       isPricePerKg: values.isPricePerKg,
       purchasePrice: values.purchasePrice ? Number(values.purchasePrice) : undefined,
@@ -424,7 +459,7 @@ export default function ProductForm({
             />
              <FormField
               control={form.control}
-              name="category"
+              name="categoryId"
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>Catégorie</FormLabel>
@@ -436,7 +471,7 @@ export default function ProductForm({
                         </FormControl>
                         <SelectContent>
                           {mainCategories.map((category) => (
-                            <SelectItem key={category.id} value={category.name}>
+                            <SelectItem key={category.id} value={category.id}>
                               {category.name}
                             </SelectItem>
                           ))}
@@ -448,7 +483,7 @@ export default function ProductForm({
             />
              <FormField
               control={form.control}
-              name="subCategory"
+              name="subCategoryId"
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>Sous-catégorie</FormLabel>
@@ -464,7 +499,7 @@ export default function ProductForm({
                         </FormControl>
                         <SelectContent>
                           {subCategories.map((category) => (
-                            <SelectItem key={category.id} value={category.name}>
+                            <SelectItem key={category.id} value={category.id}>
                               {category.name}
                             </SelectItem>
                           ))}
@@ -535,8 +570,10 @@ export default function ProductForm({
                  <FormItem>
                      <FormLabel>TVA</FormLabel>
                       <div className="flex items-center gap-2">
-                        <Button type="button" variant={currentTva === '5.5' ? 'default' : 'outline'} onClick={() => field.onChange(currentTva === '5.5' ? undefined : '5.5')}>5.5%</Button>
-                        <Button type="button" variant={currentTva === '20' ? 'default' : 'outline'} onClick={() => field.onChange(currentTva === '20' ? undefined : '20')}>20%</Button>
+                        {/* TVA 10 % retirée : elle ne reste affichée que pour un produit qui l'a déjà. */}
+                        {vatRates.filter(rate => rate !== '10' || currentTva === '10').map(rate => (
+                          <Button key={rate} type="button" variant={currentTva === rate ? 'default' : 'outline'} onClick={() => field.onChange(currentTva === rate ? undefined : rate)}>{rate.replace('.', ',')} %</Button>
+                        ))}
                         <Button type="button" variant="outline" size="icon" onClick={handleMarginCalculation}><Calculator className="h-4 w-4" /></Button>
                          {displayedMargin !== null && <span className="text-sm text-muted-foreground">Marge: <span className="font-bold">{displayedMargin.toFixed(2)}%</span></span>}
                       </div>
@@ -750,38 +787,49 @@ export default function ProductForm({
             <FormItem>
                 <FormLabel>Photo du produit</FormLabel>
                 <div className="flex flex-col gap-2 items-center">
-                    <div className="w-full aspect-square bg-black rounded-md overflow-hidden flex items-center justify-center relative">
+                    <div className="relative flex aspect-square w-full max-w-xs items-center justify-center overflow-hidden rounded-md bg-muted">
                        {imagePreview ? (
-                          <img src={imagePreview} alt="Aperçu" className="w-full h-full object-cover"/> 
+                          <img src={imagePreview} alt="Aperçu" className="h-full w-full object-cover"/>
+                       ) : cameraOn ? (
+                          <video ref={videoRef} autoPlay muted playsInline className="h-full w-full bg-black object-cover"></video>
                        ) : (
-                          <video ref={videoRef} autoPlay muted playsInline className="w-full h-full object-cover"></video>
+                          <p className="px-6 text-center text-sm text-muted-foreground">Aucune photo</p>
                        )}
-                       {hasCameraPermission === false && !imagePreview && (
-                         <div className="absolute flex flex-col items-center text-white">
-                           <VideoOff className="h-10 w-10 mb-2"/>
-                           <p>Caméra non disponible</p>
+                       {cameraOn && hasCameraPermission === false && !imagePreview && (
+                         <div className="absolute flex flex-col items-center px-4 text-center text-white">
+                           <VideoOff className="mb-2 h-10 w-10"/>
+                           <p>Caméra indisponible : importez plutôt une image.</p>
                          </div>
                        )}
                     </div>
                     <canvas ref={canvasRef} className="hidden"></canvas>
-                    <div className="w-full flex gap-2">
-                        <Button type="button" onClick={handleCapture} variant="outline" className="w-full" disabled={hasCameraPermission === false || !!imagePreview}>
-                            <Camera className="mr-2 h-4 w-4" />
-                            Prendre
-                        </Button>
-                        <Button type="button" onClick={() => setImagePreview(null)} variant="outline" className="w-full" disabled={!imagePreview}>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleImportImage(e.target.files?.[0]);
+                        e.target.value = "";
+                      }}
+                    />
+                    <div className="grid w-full max-w-xs grid-cols-2 gap-2">
+                        {cameraOn && !imagePreview ? (
+                          <Button type="button" onClick={handleCapture} className="w-full" disabled={hasCameraPermission === false}>
+                              <Camera className="mr-2 h-4 w-4" />
+                              Déclencher
+                          </Button>
+                        ) : (
+                          <Button type="button" onClick={() => { setImagePreview(null); setCameraOn(true); }} variant="outline" className="w-full">
+                              <Camera className="mr-2 h-4 w-4" />
+                              {imagePreview ? "Reprendre" : "Caméra"}
+                          </Button>
+                        )}
+                        <Button type="button" onClick={() => fileInputRef.current?.click()} variant="outline" className="w-full">
                             <RefreshCw className="mr-2 h-4 w-4" />
-                            Refaire
+                            Importer
                         </Button>
                     </div>
-                    {hasCameraPermission === false && (
-                       <Alert variant="destructive" className="w-full">
-                          <AlertTitle>Accès à la caméra refusé</AlertTitle>
-                          <AlertDescription>
-                              Veuillez autoriser l'accès à la caméra pour prendre une photo.
-                          </AlertDescription>
-                      </Alert>
-                    )}
                 </div>
             </FormItem>
             <FormField

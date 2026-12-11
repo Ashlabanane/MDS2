@@ -1,64 +1,46 @@
-
 "use client";
 
-import type { UserRole, Client } from "@/lib/types";
-import { createContext, useState, ReactNode, Dispatch, SetStateAction, useEffect } from "react";
+import { createContext, useCallback, useMemo, type ReactNode } from "react";
+import useSWR from "swr";
+import { api, fetcher } from "@/lib/api";
+import type { SessionInfo, UserRole } from "@/lib/types";
 
 type AuthContextType = {
+  session: SessionInfo | null;
   userRole: UserRole;
-  setUserRole: Dispatch<SetStateAction<UserRole>>;
+  displayName: string;
   isAuthenticated: boolean;
-  setIsAuthenticated: Dispatch<SetStateAction<boolean>>;
-  client: Client | null;
-  setClient: Dispatch<SetStateAction<Client | null>>;
+  isLoading: boolean;
+  refresh: () => Promise<unknown>;
+  logout: () => Promise<void>;
 };
 
 export const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [userRole, setUserRole] = useState<UserRole>('Magasin');
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [client, setClient] = useState<Client | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const { data, isLoading, mutate } = useSWR<{ session: SessionInfo | null }>("/api/auth/me", fetcher, {
+    revalidateOnFocus: false,
+    shouldRetryOnError: false,
+  });
 
-  useEffect(() => {
-    try {
-      if (typeof window !== 'undefined') {
-        const storedAuth = localStorage.getItem('auth');
-        if (storedAuth) {
-          const { userRole, isAuthenticated, client } = JSON.parse(storedAuth);
-          setUserRole(userRole);
-          setIsAuthenticated(isAuthenticated);
-          setClient(client);
-        }
-      }
-    } catch (error) {
-      console.error("Failed to parse auth from localStorage", error);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const logout = useCallback(async () => {
+    await api.post("/api/auth/logout").catch(() => undefined);
+    await mutate({ session: null }, { revalidate: false });
+    window.location.href = "/login";
+  }, [mutate]);
 
-  useEffect(() => {
-    if (!isLoading && typeof window !== 'undefined') {
-      try {
-        const authState = JSON.stringify({ userRole, isAuthenticated, client });
-        localStorage.setItem('auth', authState);
-      } catch (error) {
-        console.error("Failed to save auth to localStorage", error);
-      }
-    }
-  }, [userRole, isAuthenticated, client, isLoading]);
+  const value = useMemo<AuthContextType>(() => {
+    const session = data?.session ?? null;
+    return {
+      session,
+      userRole: session?.role ?? "Magasin",
+      displayName: session?.displayName ?? "",
+      isAuthenticated: !!session,
+      isLoading,
+      refresh: () => mutate(),
+      logout,
+    };
+  }, [data, isLoading, mutate, logout]);
 
-  if (isLoading) {
-    return null; // or a loading spinner
-  }
-
-  return (
-    <AuthContext.Provider value={{ userRole, setUserRole, isAuthenticated, setIsAuthenticated, client, setClient }}>
-      {children}
-    </AuthContext.Provider>
-  );
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
-
-    

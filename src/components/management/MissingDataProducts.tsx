@@ -3,12 +3,12 @@
 "use client";
 
 import { useState, useMemo } from 'react';
-import type { Product, Location, Supplier } from '@/lib/types';
+import type { ProductInput, Product, Location, Supplier } from '@/lib/types';
 import Image from "next/image";
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
-import { FileQuestion, AlertCircle, Pencil } from 'lucide-react';
+import { FileQuestion,  Pencil } from 'lucide-react';
 import ProductForm from '../products/ProductForm';
 import { Badge } from '../ui/badge';
 
@@ -56,9 +56,9 @@ export default function MissingDataProducts({
     setProductToEdit(product);
   };
   
-  const handleSave = (productData: Omit<Product, 'id' | 'image'>, newImage?: string) => {
+  const handleSave = (productData: ProductInput, newImage?: string) => {
     if (productToEdit) {
-      onUpdateProduct({ ...productToEdit, ...productData }, newImage);
+      onUpdateProduct({ ...productToEdit, ...productData } as Product, newImage);
       setProductToEdit(null);
     }
   };

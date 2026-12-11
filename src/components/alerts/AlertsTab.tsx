@@ -2,12 +2,12 @@
 "use client";
 
 import { useState, useMemo, useEffect } from 'react';
-import type { Product, StockAlert, StockAlertItem, UserRole } from '@/lib/types';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
+import type { Product, StockAlert, StockAlertItem } from '@/lib/types';
+import { Card,  CardHeader, CardTitle, CardDescription, CardFooter } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
-import { CheckCircle, Trash2, Plus, FilePlus, Eye, Search, X } from 'lucide-react';
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog';
+import { CheckCircle, Trash2, Plus,  Eye, Search } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
