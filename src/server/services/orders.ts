@@ -102,6 +102,14 @@ export async function ordersVersion(db: Executor) {
   return String((result as unknown as { rows: { v: string }[] }).rows[0]?.v ?? "0");
 }
 
+/** Version des commandes d'un client (portail Pro, ETag). */
+export async function clientOrdersVersion(db: Executor, clientId: string) {
+  const result = await db.execute(
+    sql`select coalesce(extract(epoch from max(updated_at)),0) || ':' || count(*) as v from orders where client_id = ${clientId}`,
+  );
+  return `pro-orders-${clientId}-${String((result as unknown as { rows: { v: string }[] }).rows[0]?.v ?? "0")}`;
+}
+
 export async function getOrderRow(db: Executor, id: string, lock = false) {
   const query = db.select().from(orders).where(eq(orders.id, id));
   const [row] = lock ? await query.for("update") : await query;

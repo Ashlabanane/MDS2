@@ -23,7 +23,9 @@ async function openPostgres(url: string): Promise<Handle> {
     ssl: process.env.DATABASE_SSL === "true" ? { rejectUnauthorized: false } : undefined,
   });
   const db = drizzle(pool, { schema });
-  await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
+  // Sur Vercel, les migrations passent au build (npm run vercel-build) : inutile de les revérifier
+  // à chaque démarrage à froid d'une fonction.
+  if (!process.env.VERCEL || process.env.DB_FORCE_MIGRATE === "1") await migrate(db, { migrationsFolder: MIGRATIONS_FOLDER });
   return { db: db as unknown as Db, close: () => pool.end(), driver: "pg" };
 }
 

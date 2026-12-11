@@ -10,6 +10,8 @@ async function main() {
     console.log("[migrate] DATABASE_URL absent : migrations ignorées.");
     return;
   }
+  // Le build Vercel a aussi VERCEL=1 : on force la migration (les fonctions, elles, la sautent).
+  process.env.DB_FORCE_MIGRATE = "1";
   const handle = await openDatabase({ url: process.env.DATABASE_URL });
   await handle.close();
   console.log("[migrate] Base à jour.");

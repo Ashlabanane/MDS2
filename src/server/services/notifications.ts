@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { NotificationEvent, SessionInfo, StaffRole } from "@/lib/types";
 import type { Db, Executor } from "../db";
 import { clients, notifications, pushSubscriptions, secrets, users } from "../db/schema";
@@ -152,6 +152,19 @@ function recipientFilter(session: SessionInfo) {
 
 export async function listNotifications(db: Executor, session: SessionInfo) {
   return db.select().from(notifications).where(recipientFilter(session)).orderBy(desc(notifications.createdAt)).limit(50);
+}
+
+/** Version de la liste (ETag) : un count/max indexé, bien plus léger que les notifications elles-mêmes. */
+export async function notificationsVersion(db: Executor, session: SessionInfo) {
+  const [row] = await db
+    .select({
+      n: sql<number>`count(*)::int`,
+      last: sql<string>`coalesce(extract(epoch from max(${notifications.createdAt})), 0)`,
+      unread: sql<number>`count(*) filter (where ${notifications.readAt} is null)::int`,
+    })
+    .from(notifications)
+    .where(recipientFilter(session));
+  return `${session.userId ?? session.clientId ?? session.role}-${row?.n ?? 0}-${row?.last ?? 0}-${row?.unread ?? 0}`;
 }
 
 export async function markNotificationsRead(db: Executor, session: SessionInfo, ids?: string[]) {
