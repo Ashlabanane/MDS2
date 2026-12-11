@@ -111,9 +111,9 @@ export async function readBody<S extends ZodTypeAny>(req: NextRequest, schema: S
  * Réponse JSON avec ETag : le navigateur revalide (If-None-Match) et reçoit
  * un 304 sans corps tant que la donnée n'a pas changé.
  */
-export async function jsonWithEtag(req: NextRequest, version: string, produce: () => Promise<unknown>) {
+export async function jsonWithEtag(req: NextRequest, version: string, produce: () => Promise<unknown>, extraHeaders: Record<string, string> = {}) {
   const etag = `W/"${version}"`;
-  const headers = { ETag: etag, "Cache-Control": "private, no-cache" };
+  const headers = { ETag: etag, "Cache-Control": "private, no-cache", ...extraHeaders };
   if (req.headers.get("if-none-match") === etag) return new NextResponse(null, { status: 304, headers });
   return NextResponse.json(await produce(), { headers });
 }

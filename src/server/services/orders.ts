@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Order, OrderItem, OrderStatus } from "@/lib/types";
 import type { Db, Executor } from "../db";
@@ -8,6 +8,7 @@ import { logActivity } from "./activity";
 import type { NotificationBuffer } from "./notifications";
 import { getSettings } from "./settings";
 import { applyStockChange } from "./stock";
+import type { SyncDelta } from "./sync";
 import { tvaSchema } from "./products";
 
 export const ORDER_STATUSES = ["Panier", "En attente", "Validé", "Refusé", "Livré"] as const;
@@ -93,6 +94,21 @@ export async function listOrders(db: Executor, options: { includeArchived?: bool
     .where(filters.length ? and(...filters) : undefined)
     .orderBy(desc(orders.date));
   return rows.map(toOrder);
+}
+
+/** Commandes modifiées depuis `after` ; celles archivées entre-temps sont à retirer de la liste. */
+export async function ordersDelta(db: Executor, after: Date): Promise<SyncDelta<Order>> {
+  const [rows, meta] = await Promise.all([
+    db.select().from(orders).where(gt(orders.updatedAt, after)).orderBy(desc(orders.date)),
+    db.execute(sql`select now() as now, (select count(*)::int from orders where archived_at is null) as n`),
+  ]);
+  const row = (meta as unknown as { rows: { now: string | Date; n: number }[] }).rows[0];
+  return {
+    changed: rows.filter((r) => !r.archivedAt).map(toOrder),
+    removed: rows.filter((r) => r.archivedAt).map((r) => r.id),
+    count: Number(row.n),
+    serverTime: new Date(row.now).toISOString(),
+  };
 }
 
 export async function ordersVersion(db: Executor) {

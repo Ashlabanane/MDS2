@@ -1,9 +1,10 @@
 "use client";
 
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 import useSWR, { type SWRConfiguration } from "swr";
 import { fetcher } from "@/lib/api";
+import { createDeltaFetcher } from "@/lib/delta";
 import { DEFAULT_SETTINGS } from "@/lib/defaults";
 import type {
   AppSettings,
@@ -64,10 +65,14 @@ type DataContextType = {
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
 
+const byName = (a: Product, b: Product) => a.name.localeCompare(b.name, "fr");
+const byDateDesc = (a: Order, b: Order) => b.date.localeCompare(a.date);
+
 const EMPTY_STATS: ProductStats = { lastOrderDates: {}, deliveredUnits: {} };
 
-function useCollection<T>(key: string | null, refreshInterval: number, options: SWRConfiguration = {}) {
-  return useSWR<T>(key, fetcher, { refreshInterval, revalidateOnFocus: true, dedupingInterval: 2000, keepPreviousData: true, ...options });
+function useCollection<T>(key: string | null, refreshInterval: number, options: SWRConfiguration<T> & { fetcher?: (url: string) => Promise<T> } = {}) {
+  const { fetcher: customFetcher, ...config } = options;
+  return useSWR<T>(key, customFetcher ?? fetcher, { refreshInterval, revalidateOnFocus: true, dedupingInterval: 2000, keepPreviousData: true, ...config });
 }
 
 type DataKey = keyof typeof DATA_KEYS;
@@ -90,8 +95,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const needs = useMemo(() => neededKeys(pathname), [pathname]);
   const key = (k: DataKey) => (needs.has(k) ? DATA_KEYS[k] : null);
-  const products = useCollection<Product[]>(key("products"), 30_000);
-  const orders = useCollection<Order[]>(key("orders"), 10_000);
+  // Produits et commandes : synchro par différences. Le premier appel charge tout, les suivants
+  // (mêmes fréquences) ne rapatrient que ce qui a changé : quelques Ko au lieu du catalogue entier.
+  const [productsFetcher] = useState(() => createDeltaFetcher<Product>(byName));
+  const [ordersFetcher] = useState(() => createDeltaFetcher<Order>(byDateDesc));
+  const products = useCollection<Product[]>(key("products"), 30_000, { fetcher: productsFetcher });
+  const orders = useCollection<Order[]>(key("orders"), 10_000, { fetcher: ordersFetcher });
   const receptions = useCollection<Reception[]>(key("receptions"), 15_000);
   const alerts = useCollection<StockAlert[]>(key("alerts"), 30_000);
   const catalog = useCollection<Catalog>(key("catalog"), 120_000);

@@ -1,4 +1,4 @@
-import { asc, eq, sql } from "drizzle-orm";
+import { asc, eq, gt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { calculateMargin, lineUnits } from "@/lib/pricing";
 import type { Product, ProductStats } from "@/lib/types";
@@ -9,6 +9,7 @@ import { logActivity } from "./activity";
 import { storeDataUrlImage } from "./images";
 import type { NotificationBuffer } from "./notifications";
 import { lotsByProduct } from "./lots";
+import type { SyncDelta } from "./sync";
 import { applyStockChange } from "./stock";
 
 export const PLACEHOLDER_IMAGE = "/placeholder.svg";
@@ -88,6 +89,23 @@ export async function getProduct(db: Executor, id: string): Promise<Product> {
   const [row] = await db.select().from(products).where(eq(products.id, id));
   if (!row) throw notFound("Produit introuvable.");
   return withLots(toProduct(row, await categoryMap(db)), await lotsByProduct(db, [id]));
+}
+
+/**
+ * Produits modifiés depuis `after` (stock, prix, lots… : tout passe par products.updated_at).
+ * Catégories modifiées entre-temps : `full`, car leurs noms sont recopiés dans chaque produit.
+ */
+export async function productsDelta(db: Executor, after: Date): Promise<SyncDelta<Product>> {
+  const meta = await db.execute(
+    sql`select now() as now, (select count(*)::int from products) as n, exists(select 1 from categories where updated_at > ${after}) as cat`,
+  );
+  const row = (meta as unknown as { rows: { now: string | Date; n: number; cat: boolean }[] }).rows[0];
+  const serverTime = new Date(row.now).toISOString();
+  if (row.cat) return { full: true, serverTime };
+  const rows = await db.select().from(products).where(gt(products.updatedAt, after)).orderBy(asc(products.name));
+  if (!rows.length) return { changed: [], count: Number(row.n), serverTime };
+  const [cats, lots] = await Promise.all([categoryMap(db), lotsByProduct(db, rows.map((r) => r.id))]);
+  return { changed: rows.map((r) => withLots(toProduct(r, cats), lots)), count: Number(row.n), serverTime };
 }
 
 function withLots(product: Product, lots: Map<string, Product["lots"]>): Product {
